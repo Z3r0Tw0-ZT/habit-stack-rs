@@ -484,11 +484,16 @@ export component SettingsPage inherits VerticalLayout {
     in property <int> accent_index;
     in property <int> graph_weeks;
     in property <bool> week_start_sunday;
+    in property <string> backup_status;
+    in property <string> restore_prompt;
 
     callback theme_mode_picked(index: int);
     callback accent_picked(index: int);
     callback graph_weeks_picked(weeks: int);
     callback week_start_picked(sunday: bool);
+    callback backup_requested();
+    callback restore_requested();
+    callback restore_answered(confirmed: bool);
 
     spacing: Theme.sp_4;
 
@@ -564,6 +569,76 @@ export component SettingsPage inherits VerticalLayout {
                         root.week_start_picked(index == 1);
                     }
                 }
+            }
+        }
+    }
+
+    SectionLabel {
+        text: "DATA";
+    }
+
+    Card {
+        VerticalLayout {
+            padding: Theme.sp_4;
+            spacing: Theme.sp_3;
+
+            SettingRow {
+                label: "Backup";
+                hint: "Saves your habits, history, reminders and settings to a file.";
+                if root.restore_prompt == "" : HorizontalLayout {
+                    spacing: Theme.sp_2;
+                    GhostButton {
+                        label: "Restore";
+                        tint: Theme.text_muted;
+                        clicked => {
+                            root.restore_requested();
+                        }
+                    }
+                    GhostButton {
+                        label: "Back up now";
+                        tint: root.accent;
+                        clicked => {
+                            root.backup_requested();
+                        }
+                    }
+                }
+            }
+
+            // Restoring erases the current data, so it takes a second tap.
+            if root.restore_prompt != "" : VerticalLayout {
+                spacing: Theme.sp_2;
+
+                Text {
+                    text: root.restore_prompt;
+                    font-size: Theme.fs_caption;
+                    color: Theme.text_muted;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.sp_2;
+                    GhostButton {
+                        label: "Cancel";
+                        tint: Theme.text_faint;
+                        clicked => {
+                            root.restore_answered(false);
+                        }
+                    }
+                    GhostButton {
+                        label: "Replace";
+                        tint: #F87171;
+                        clicked => {
+                            root.restore_answered(true);
+                        }
+                    }
+                }
+            }
+
+            if root.backup_status != "" : Text {
+                text: root.backup_status;
+                font-size: Theme.fs_caption;
+                color: Theme.text_muted;
+                wrap: word-wrap;
             }
         }
     }

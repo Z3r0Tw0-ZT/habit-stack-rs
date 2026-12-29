@@ -1,3 +1,4 @@
+use crate::backup::Backup;
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
 use chrono::NaiveDate;
 #[cfg(not(target_os = "android"))]
@@ -193,6 +194,21 @@ impl Storage {
         Ok(())
     }
 
+    fn insert_entry(&self, entry: &HabitEntry) -> anyhow::Result<()> {
+        self.conn.execute(
+            r#"INSERT INTO habit_entries (id, habit_id, date, status, note)
+               VALUES (?1, ?2, ?3, ?4, ?5)"#,
+            params![
+                entry.id.to_string(),
+                entry.habit_id.to_string(),
+                entry.date.to_string(),
+                entry.status.as_str(),
+                entry.note,
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn upsert_entry(
         &self,
         habit_id: Uuid,
@@ -218,17 +234,7 @@ impl Storage {
             id
         } else {
             let entry = HabitEntry::new(habit_id, date, status);
-            self.conn.execute(
-                r#"INSERT INTO habit_entries (id, habit_id, date, status, note)
-                   VALUES (?1, ?2, ?3, ?4, ?5)"#,
-                params![
-                    entry.id.to_string(),
-                    entry.habit_id.to_string(),
-                    entry.date.to_string(),
-                    entry.status.as_str(),
-                    entry.note,
-                ],
-            )?;
+            self.insert_entry(&entry)?;
             entry.id
         };
 
@@ -374,6 +380,35 @@ impl Storage {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    /// Swaps everything stored for the contents of `backup`. Runs as one
+    /// transaction: if any step fails, the current data is left as it was.
+    pub fn replace_all(&self, backup: &Backup) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        // Entries and reminders go with their habits through the cascade.
+        self.conn
+            .execute_batch("DELETE FROM habits; DELETE FROM app_settings;")?;
+        for habit in &backup.habits {
+            self.create_habit(habit)?;
+        }
+        for entry in &backup.entries {
+            self.insert_entry(entry)?;
+        }
+        for reminder in &backup.reminders {
+            self.upsert_reminder(reminder)?;
+        }
+        for (key, value) in &backup.settings {
+            self.set_setting(key, value)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_settings(&self) -> anyhow::Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare("SELECT key, value FROM app_settings")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn entries_for_period(

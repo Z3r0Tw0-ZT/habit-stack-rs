@@ -22,6 +22,10 @@ uuid = { version = "1.22.0", features = ["v4"] }
 slint = { version = "1.15.1", features = ["backend-android-activity-06"] }
 jni = "0.21.1"
 
+# The "open file" window for restoring a backup. Android uses its own picker.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = "0.18"
+
 [build-dependencies]
 slint-build = "1.15.1"
 
