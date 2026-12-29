@@ -1,5 +1,6 @@
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
 use crate::reminders::{self, DueReminder};
+use crate::backup::Backup;
 use crate::storage::Storage;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Weekday};
 use std::collections::{HashMap, HashSet};
@@ -306,6 +307,12 @@ impl AppState {
         self.load_settings()?;
         self.refresh()?;
         Ok(())
+    }
+
+    /// Replaces all stored data with `backup` and reloads from it.
+    pub fn restore(&mut self, backup: &Backup) -> anyhow::Result<()> {
+        self.storage.replace_all(backup)?;
+        self.initial_load()
     }
 
     fn load_settings(&mut self) -> anyhow::Result<()> {

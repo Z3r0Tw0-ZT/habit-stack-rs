@@ -1,6 +1,7 @@
 #[cfg(target_os = "android")]
 pub mod android_jni;
 pub mod app;
+pub mod backup;
 pub mod model;
 pub mod reminders;
 pub mod storage;
@@ -16,6 +17,7 @@ fn android_main(app: slint::android::AndroidApp) {
     if let Some(dir) = app.internal_data_path() {
         crate::storage::set_android_data_dir(dir);
     }
+    crate::android_jni::set_app(app.clone());
     slint::android::init(app).expect("Failed to init Slint Android backend");
     crate::app::run();
 }

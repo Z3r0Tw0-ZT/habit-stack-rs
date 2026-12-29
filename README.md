@@ -11,6 +11,7 @@ Habit Stack is a privacy-first habit tracker written in Rust. All data is stored
 - **Core modules**:
   - `src/model.rs` – domain types: `Habit`, `HabitEntry`, `HabitStatus`
   - `src/storage.rs` – SQLite-backed persistence via `rusqlite`
+  - `src/backup.rs` – writes all stored data to a JSON file and reads it back
   - `src/view_model.rs` – `AppState` and Git-graph-style calendar view model
   - `src/main.rs` – app entrypoint, Slint wiring, callbacks
   - `src/lib.rs` – library entrypoint exporting core modules
@@ -21,7 +22,7 @@ Habit Stack is a privacy-first habit tracker written in Rust. All data is stored
 - All habit data is stored **locally only** in a SQLite database named `habits.db`.
 - The DB path is resolved via the `directories` crate to a platform-appropriate app-data directory.
 - No networking crates (HTTP, WebSockets, analytics, telemetry) are used.
-- Optional backup/export can be implemented as writing JSON files to local storage; no cloud integration is required for basic usage.
+- **Settings → Back up now** saves all habits, history, reminders and settings to one JSON file. On desktop it goes to the Downloads folder; on Android you pick the location. **Restore** reads such a file and, after you confirm, replaces everything in the app with it.
 
 ### Git-Style Habit Graph
 
@@ -75,5 +76,4 @@ Current coverage:
 - Multi-habit selection and per-habit filtering in the graph.
 - Habit management screens (create/edit/archive, color selection, frequency goals).
 - Day detail bottom sheet with notes and bulk status updates.
-- Simple export/import of data via local JSON files.
 

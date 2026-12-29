@@ -34,6 +34,10 @@ export component AppWindow inherits Window {
     in property <int> accent_index;
     in property <int> graph_weeks;
     in property <bool> week_start_sunday;
+    /// Result of the last backup or restore; empty until there is one.
+    in property <string> backup_status;
+    /// The question to confirm before restoring; empty when none is pending.
+    in property <string> restore_prompt;
 
     in-out property <string> new_habit_name;
     in-out property <int> new_color_index;
@@ -60,6 +64,11 @@ export component AppWindow inherits Window {
     callback accent_picked(index: int);
     callback graph_weeks_picked(weeks: int);
     callback week_start_picked(sunday: bool);
+    callback backup_requested();
+    callback restore_requested();
+    /// Called from Rust with the text of the file the user picked.
+    callback restore_file_loaded(text: string);
+    callback restore_answered(confirmed: bool);
 
     VerticalLayout {
         // ------------------------------------------------------------ header
@@ -169,6 +178,8 @@ export component AppWindow inherits Window {
                     accent_index: root.accent_index;
                     graph_weeks: root.graph_weeks;
                     week_start_sunday: root.week_start_sunday;
+                    backup_status: root.backup_status;
+                    restore_prompt: root.restore_prompt;
                     theme_mode_picked(index) => {
                         root.theme_mode_picked(index);
                     }
@@ -180,6 +191,15 @@ export component AppWindow inherits Window {
                     }
                     week_start_picked(sunday) => {
                         root.week_start_picked(sunday);
+                    }
+                    backup_requested => {
+                        root.backup_requested();
+                    }
+                    restore_requested => {
+                        root.restore_requested();
+                    }
+                    restore_answered(confirmed) => {
+                        root.restore_answered(confirmed);
                     }
                 }
             }
