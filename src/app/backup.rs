@@ -3,7 +3,7 @@
 //! The steps are `DataStep` in the markup. Turning a password into a key takes
 //! about a second, so all file work happens on another thread.
 
-use super::{background, plural, push_state, AppWindow, DataStep};
+use super::{background, journal, plural, push_state, AppWindow, DataStep};
 use crate::backup::{self, Backup};
 use crate::storage::Storage;
 use crate::view_model::AppState;
@@ -47,12 +47,29 @@ async fn pick_restore_file(weak: slint::Weak<AppWindow>) {
 }
 
 fn restore_prompt(backup: &Backup) -> String {
-    format!(
-        "Replace everything in the app with the backup from {}? It has {} and {}. \
-         Your current data will be erased. This can't be undone.",
-        backup.created_at.format("%-d %b %Y, %H:%M"),
+    let mut held = vec![
         plural(backup.habits.len() as u32, "habit"),
         plural(backup.entries.len() as u32, "check-in"),
+    ];
+    let kept = match &backup.journal {
+        Some(entries) => {
+            held.push(match entries.len() {
+                1 => "1 journal entry".to_string(),
+                n => format!("{n} journal entries"),
+            });
+            "Everything now in the app will be erased."
+        }
+        None => {
+            "Your current habits and settings will be erased. This older backup has no \
+             journal, so yours stays as it is."
+        }
+    };
+    let last = held.pop().unwrap_or_default();
+    format!(
+        "Replace what is in the app with the backup from {}? It has {} and {last}. \
+         {kept} This can't be undone.",
+        backup.created_at.format("%-d %b %Y, %H:%M"),
+        held.join(", "),
     )
 }
 
@@ -84,6 +101,8 @@ fn wire_backup(app: &AppWindow, shared: &Rc<RefCell<AppState>>) {
                 Err(e) => return show(&app, DataStep::Idle, format!("Backup failed: {e}")),
             };
 
+            // Includes whatever was typed in the last second.
+            app.invoke_app_paused();
             show(&app, DataStep::Busy, "Encrypting your backup…");
             let weak = weak.clone();
             background::run(
@@ -208,6 +227,8 @@ fn wire_restore(app: &AppWindow, shared: &Rc<RefCell<AppState>>) {
                 return show(&app, DataStep::Idle, "");
             }
 
+            // Otherwise the autosave could write into the restored journal.
+            app.invoke_app_paused();
             show(&app, DataStep::Busy, "Restoring…");
             let db = shared.borrow().storage.path().to_path_buf();
             let weak = weak.clone();
@@ -222,6 +243,7 @@ fn wire_restore(app: &AppWindow, shared: &Rc<RefCell<AppState>>) {
                         Err(e) => format!("Restore failed: {e}"),
                     };
                     push_state(&app, &state);
+                    journal::push_all(&app, &state);
                     show(&app, DataStep::Idle, status);
                 },
             );

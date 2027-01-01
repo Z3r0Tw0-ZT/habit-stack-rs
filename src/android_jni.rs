@@ -134,6 +134,17 @@ pub extern "system" fn Java_dev_habitstack_Reminders_nativeRestoreFilePicked<'lo
     }
 }
 
+/// The app is leaving the screen, so anything unsaved has to be written now.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_habitstack_Reminders_nativePaused<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    if let Some(weak) = crate::app::WINDOW.get() {
+        let _ = weak.upgrade_in_event_loop(|app| app.invoke_app_paused());
+    }
+}
+
 /// Marks a reminder announced so it cannot fire twice in one day.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_habitstack_Reminders_nativeMarkFired<'local>(

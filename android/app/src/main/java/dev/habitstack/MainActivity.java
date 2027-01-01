@@ -222,6 +222,7 @@ public class MainActivity extends NativeActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        Reminders.nativePaused();
         // Reminders may have been changed in the UI; re-arm on the way out.
         Reminders.scheduleNext(this);
     }

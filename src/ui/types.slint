@@ -86,3 +86,25 @@ export enum DataStep {
     confirm,
     busy,
 }
+
+// The page being written, apart from its text.
+export struct JournalEditor {
+    // "Today", "Yesterday", or the date.
+    date_label: string,
+    is_today: bool,
+    // 1 to 5, or 0 for none.
+    mood: int,
+    // Empty when no prompt was asked for.
+    prompt: string,
+    // "Saved", or why it was not.
+    status: string,
+}
+
+export struct JournalItem {
+    // "2026-09-24", to open the entry with.
+    date: string,
+    label: string,
+    // The mood's emoji, or empty.
+    mood: string,
+    snippet: string,
+}

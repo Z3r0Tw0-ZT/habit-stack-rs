@@ -1,11 +1,12 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "ui/theme.slint";
-import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, ReminderView } from "ui/types.slint";
-import { TabBar } from "ui/components.slint";
+import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, ReminderView } from "ui/types.slint";
+import { Cursor, TabBar } from "ui/components.slint";
+import { JournalPage } from "ui/journal.slint";
 import { TodayPage, GraphPage, HabitsPage, SettingsPage } from "ui/pages.slint";
 
 // Re-exported so slint-build generates the matching Rust types.
-export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, ReminderView, Theme }
+export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, ReminderView, Theme }
 
 export component AppWindow inherits Window {
     title: "Habit Stack";
@@ -40,6 +41,17 @@ export component AppWindow inherits Window {
     /// What restoring would replace, shown at the `confirm` step.
     in property <string> restore_prompt;
 
+    in property <[string]> journal_mood_emojis;
+    in property <[string]> journal_mood_labels;
+    in-out property <int> journal_section;
+    in property <JournalEditor> journal_editor;
+    in-out property <string> journal_text;
+    in property <[JournalItem]> journal_items;
+    in property <string> journal_items_label;
+    in property <bool> journal_has_more;
+    in-out property <string> journal_query;
+    in-out property <int> journal_limit;
+
     in-out property <string> new_habit_name;
     in-out property <int> new_color_index;
     /// -1 means no emoji.
@@ -71,6 +83,76 @@ export component AppWindow inherits Window {
     callback restore_file_picked(path: string);
     callback restore_password_entered(password: string);
     callback restore_answered(confirmed: bool);
+    callback journal_day_shift(days: int);
+    callback journal_mood_picked(mood: int);
+    callback journal_text_edited(text: string);
+    callback journal_next_prompt();
+    callback journal_clear_prompt();
+    callback journal_query_edited();
+    callback journal_show_more();
+    callback journal_entry_picked(date: string);
+    /// The app is leaving the screen, or something needs everything saved.
+    callback app_paused();
+
+    // How much of the window the phone's keyboard covers. Measured from the
+    // keyboard's top edge, so it is right whether or not Android has already
+    // made the window smaller. Set from events, because a binding would make
+    // the window's height depend on itself.
+    property <length> covered;
+    property <length> window_height: root.height;
+    property <length> keyboard_height: root.virtual-keyboard-size.height;
+    property <length> keyboard_top: root.virtual-keyboard-position.y;
+    changed window_height => {
+        root.measure_keyboard();
+    }
+    changed keyboard_height => {
+        root.measure_keyboard();
+    }
+    changed keyboard_top => {
+        root.measure_keyboard();
+    }
+
+    function measure_keyboard() {
+        root.covered = root.keyboard_height > 0px
+            ? max(0px, root.window_height - root.keyboard_top)
+            : 0px;
+    }
+
+    property <int> cursor_moves: Cursor.moves;
+    changed cursor_moves => {
+        root.show_cursor();
+    }
+    // The keyboard opens a moment after the field is tapped.
+    changed covered => {
+        if (root.covered > 0px) {
+            root.show_cursor();
+        }
+    }
+    changed active_tab => {
+        scroll.viewport-y = 0;
+    }
+    changed journal_section => {
+        scroll.viewport-y = 0;
+    }
+
+    function show_cursor() {
+        if (Cursor.bottom > scroll.absolute-position.y + scroll.visible-height - Theme.sp_3) {
+            root.scroll_by(Cursor.bottom + Theme.sp_3
+                - scroll.absolute-position.y - scroll.visible-height);
+        } else if (Cursor.top < scroll.absolute-position.y + Theme.sp_3) {
+            root.scroll_by(Cursor.top - Theme.sp_3 - scroll.absolute-position.y);
+        }
+    }
+
+    function scroll_by(distance: length) {
+        scroll.viewport-y = clamp(
+            scroll.viewport-y - distance,
+            min(0px, scroll.visible-height - scroll.viewport-height),
+            0px);
+        // The field moved with the page.
+        Cursor.top -= distance;
+        Cursor.bottom -= distance;
+    }
 
     VerticalLayout {
         // ------------------------------------------------------------ header
@@ -97,7 +179,7 @@ export component AppWindow inherits Window {
         }
 
         // ------------------------------------------------------------- pages
-        ScrollView {
+        scroll := ScrollView {
             // Pin content to the viewport width: these pages scroll vertically
             // only, and the graph derives its cell size from this width.
             viewport-width: self.visible-width;
@@ -125,7 +207,44 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.active_tab == 2 : HabitsPage {
+                if root.active_tab == 2 : JournalPage {
+                    accent: root.accent;
+                    mood_emojis: root.journal_mood_emojis;
+                    mood_labels: root.journal_mood_labels;
+                    section <=> root.journal_section;
+                    editor: root.journal_editor;
+                    text <=> root.journal_text;
+                    items: root.journal_items;
+                    items_label: root.journal_items_label;
+                    has_more: root.journal_has_more;
+                    query <=> root.journal_query;
+                    day_shift(days) => {
+                        root.journal_day_shift(days);
+                    }
+                    mood_picked(mood) => {
+                        root.journal_mood_picked(mood);
+                    }
+                    text_edited(text) => {
+                        root.journal_text_edited(text);
+                    }
+                    next_prompt => {
+                        root.journal_next_prompt();
+                    }
+                    clear_prompt => {
+                        root.journal_clear_prompt();
+                    }
+                    query_edited => {
+                        root.journal_query_edited();
+                    }
+                    show_more => {
+                        root.journal_show_more();
+                    }
+                    entry_picked(date) => {
+                        root.journal_entry_picked(date);
+                    }
+                }
+
+                if root.active_tab == 3 : HabitsPage {
                     habits: root.habits;
                     palette: root.palette;
                     emoji_palette: root.emoji_palette;
@@ -173,7 +292,7 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.active_tab == 3 : SettingsPage {
+                if root.active_tab == 4 : SettingsPage {
                     palette: root.palette;
                     accent: root.accent;
                     theme_mode: root.theme_mode;
@@ -212,11 +331,15 @@ export component AppWindow inherits Window {
         }
 
         // ----------------------------------------------------------- tab bar
-        TabBar {
+        // Makes way for the keyboard, which covers it anyway.
+        if root.covered == 0px : TabBar {
             tint: root.accent;
             current <=> root.active_tab;
             badge: root.due_count;
             bottom_inset: root.bottom_inset;
+        }
+        if root.covered > 0px : Rectangle {
+            height: root.covered;
         }
     }
 }

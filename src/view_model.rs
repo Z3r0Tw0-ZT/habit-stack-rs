@@ -1,3 +1,4 @@
+use crate::journal::Journal;
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
 use crate::reminders::{self, DueReminder};
 use crate::storage::Storage;
@@ -268,6 +269,7 @@ pub struct AppState {
     pub accent_index: Option<usize>,
     pub graph_weeks: i64,
     pub week_start: WeekStart,
+    pub journal: Journal,
     pub today: NaiveDate,
     pub window: (NaiveDate, NaiveDate),
 }
@@ -275,8 +277,10 @@ pub struct AppState {
 impl AppState {
     pub fn new(storage: Storage) -> anyhow::Result<Self> {
         let today = Local::now().date_naive();
+        let journal = Journal::load(&storage, today)?;
         let mut state = Self {
             storage,
+            journal,
             habits: Vec::new(),
             entries: Vec::new(),
             graphs: Vec::new(),
@@ -306,6 +310,7 @@ impl AppState {
             self.habits.push(default);
         }
         self.load_settings()?;
+        self.journal = Journal::load(&self.storage, self.today)?;
         self.refresh()?;
         Ok(())
     }
@@ -830,6 +835,11 @@ impl AppState {
         let now = Local::now().date_naive();
         if now == self.today {
             return Ok(false);
+        }
+        // An untouched page moves on to the new day; one being written on, or
+        // turned back to an older day, stays where the user left it.
+        if self.journal.draft().date == self.today && self.journal.draft().is_blank() {
+            self.journal.open(&self.storage, now, now)?;
         }
         self.today = now;
         self.refresh()?;

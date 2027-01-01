@@ -3,9 +3,11 @@ use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
 use chrono::NaiveDate;
 #[cfg(not(target_os = "android"))]
 use directories::ProjectDirs;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+mod journal;
 
 /// Set once from `android_main`, before any storage call.
 #[cfg(target_os = "android")]
@@ -15,6 +17,17 @@ static ANDROID_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new
 #[cfg(target_os = "android")]
 pub fn set_android_data_dir(dir: PathBuf) {
     let _ = ANDROID_DATA_DIR.set(dir);
+}
+
+/// The version `migrate` brings every database to.
+const SCHEMA_VERSION: i64 = 2;
+
+/// For a stored value that does not parse.
+fn bad_column(
+    index: usize,
+    error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, error.into())
 }
 
 pub struct Storage {
@@ -132,9 +145,13 @@ impl Storage {
     /// a column to both places instead would make the `ALTER` fail as a
     /// duplicate on first run.
     fn migrate(&self) -> anyhow::Result<()> {
-        let version: i64 = self
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if self.schema_version()? >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        // Takes the write lock before looking again: the app and the Android
+        // reminder receiver may both be opening a database that needs this.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let version = self.schema_version()?;
 
         if version < 1 {
             self.conn.execute_batch(
@@ -147,12 +164,72 @@ impl Storage {
                 ALTER TABLE habit_reminders
                     ADD COLUMN day_of_month INTEGER NOT NULL DEFAULT 1;
                 ALTER TABLE habit_reminders ADD COLUMN start_date TEXT;
-                PRAGMA user_version = 1;
                 "#,
             )?;
         }
 
+        if version < 2 {
+            self.conn.execute_batch(
+                r#"
+                CREATE TABLE journal_entries (
+                    date TEXT PRIMARY KEY,
+                    payload BLOB NOT NULL
+                );
+
+                CREATE TABLE journal_photos (
+                    id TEXT PRIMARY KEY,
+                    date TEXT NOT NULL
+                        REFERENCES journal_entries(date) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    payload BLOB NOT NULL
+                );
+
+                CREATE INDEX idx_journal_photos_date
+                    ON journal_photos (date, position);
+
+                -- Present only while the journal has a passcode.
+                CREATE TABLE journal_lock (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    salt BLOB NOT NULL,
+                    work_factor INTEGER NOT NULL,
+                    wrapped_key BLOB NOT NULL
+                );
+
+                -- Present only while fingerprint unlock is on. Means nothing
+                -- on any other device, so it never goes into a backup.
+                CREATE TABLE journal_biometric (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    wrapped_key BLOB NOT NULL
+                );
+
+                CREATE TABLE pet (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    name TEXT NOT NULL,
+                    color_index INTEGER NOT NULL,
+                    adopted_on TEXT NOT NULL
+                );
+
+                CREATE TABLE pet_events (
+                    date TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    ref TEXT NOT NULL,
+                    xp INTEGER NOT NULL,
+                    started_at TEXT,
+                    PRIMARY KEY (date, kind, ref)
+                );
+                "#,
+            )?;
+        }
+
+        self.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    fn schema_version(&self) -> anyhow::Result<i64> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?)
     }
 
     pub fn create_habit(&self, habit: &Habit) -> anyhow::Result<()> {
@@ -425,6 +502,14 @@ impl Storage {
             }
             for (key, value) in &backup.settings {
                 self.set_setting(key, value)?;
+            }
+            // Backups from before the journal say nothing about it, which is
+            // no reason to throw the current one away.
+            if let Some(journal) = &backup.journal {
+                self.clear_journal()?;
+                for entry in journal {
+                    self.put_journal_row(entry.date, &entry.to_payload())?;
+                }
             }
             Ok(())
         })

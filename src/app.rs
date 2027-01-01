@@ -21,6 +21,26 @@ slint::include_modules!();
 
 mod background;
 mod backup;
+mod journal;
+
+/// What a callback needs to do its work.
+#[derive(Clone)]
+struct Ctx {
+    app: slint::Weak<AppWindow>,
+    state: Rc<RefCell<AppState>>,
+}
+
+impl Ctx {
+    fn run(&self, work: impl FnOnce(&AppWindow, &mut AppState)) {
+        if let Some(app) = self.app.upgrade() {
+            work(&app, &mut self.state.borrow_mut());
+        }
+    }
+}
+
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::from(Rc::new(VecModel::from(items)))
+}
 
 fn color_of(rgb: (u8, u8, u8)) -> Color {
     Color::from_rgb_u8(rgb.0, rgb.1, rgb.2)
@@ -343,6 +363,7 @@ pub fn run() {
     ))));
 
     push_state(&app, &state);
+    journal::push_all(&app, &state);
 
     #[cfg(target_os = "android")]
     let _ = WINDOW.set(app.as_weak());
@@ -453,7 +474,12 @@ pub fn run() {
         });
     });
 
+    let ctx = Ctx {
+        app: app.as_weak(),
+        state: shared.clone(),
+    };
     backup::wire(&app, &shared);
+    journal::wire(&app, &ctx);
 
     // Clearing the fields is a UI concern, so these sit outside the macro.
     app.on_add_habit_requested({
@@ -500,10 +526,16 @@ pub fn run() {
             if rolled || changed {
                 push_state(&app, &state);
             }
+            if rolled {
+                journal::push_all(&app, &state);
+            }
         }
     });
 
     app.run().expect("Failed to run app");
+
+    // Closing the window can beat the autosave timer.
+    app.invoke_app_paused();
 }
 
 #[cfg(test)]

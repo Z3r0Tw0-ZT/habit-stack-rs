@@ -2,6 +2,7 @@
 pub mod android_jni;
 pub mod app;
 pub mod backup;
+pub mod journal;
 pub mod model;
 pub mod reminders;
 pub mod storage;

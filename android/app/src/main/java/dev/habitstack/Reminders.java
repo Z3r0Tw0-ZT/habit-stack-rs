@@ -40,6 +40,9 @@ public final class Reminders {
     /** Hands the UI its own copy of a picked backup file. */
     static native void nativeRestoreFilePicked(String path);
 
+    /** The app is leaving the screen; saves what is still being written. */
+    static native void nativePaused();
+
     /** Hands window insets, in logical pixels, to the Slint layout. */
     static native void nativeSetInsets(float top, float bottom);
 

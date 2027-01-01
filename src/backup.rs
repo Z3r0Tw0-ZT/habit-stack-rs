@@ -8,6 +8,7 @@
 //! Version 1 backups were the bare JSON, unencrypted. They can still be
 //! restored but are no longer written.
 
+use crate::journal::Entry;
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
 use crate::storage::Storage;
 use age::secrecy::SecretString;
@@ -53,10 +54,12 @@ pub struct Backup {
     pub entries: Vec<HabitEntry>,
     pub reminders: Vec<Reminder>,
     pub settings: Vec<(String, String)>,
+    /// `None` in backups from before there was a journal.
+    pub journal: Option<Vec<Entry>>,
 }
 
-/// Every habit (archived ones too) with its check-ins and reminder, plus the
-/// app settings.
+/// Every habit (archived ones too) with its check-ins and reminder, the app
+/// settings, and the journal.
 pub fn to_json(storage: &Storage, now: NaiveDateTime) -> anyhow::Result<String> {
     // Dates are compared as text in SQL, so stay within four-digit years.
     let first = NaiveDate::from_ymd_opt(0, 1, 1).unwrap_or_default();
@@ -107,11 +110,22 @@ pub fn to_json(storage: &Storage, now: NaiveDateTime) -> anyhow::Result<String> 
         .map(|(key, value)| (key, Value::String(value)))
         .collect();
 
+    let journal = storage
+        .journal_rows()?
+        .iter()
+        .map(|(date, payload)| {
+            let mut item = Entry::from_payload(*date, payload)?.to_json();
+            item["date"] = date.to_string().into();
+            Ok(item)
+        })
+        .collect::<anyhow::Result<Vec<Value>>>()?;
+
     Ok(serde_json::to_string_pretty(&json!({
         "format_version": FORMAT_VERSION,
         "created_at": now.format("%Y-%m-%dT%H:%M:%S").to_string(),
         "habits": habits,
         "settings": settings,
+        "journal": { "entries": journal },
     }))?)
 }
 
@@ -316,6 +330,7 @@ pub fn parse(text: &str) -> anyhow::Result<Backup> {
         entries: Vec::new(),
         reminders: Vec::new(),
         settings: Vec::new(),
+        journal: None,
     };
 
     for item in list_of(&root, "habits")? {
@@ -351,6 +366,14 @@ pub fn parse(text: &str) -> anyhow::Result<Backup> {
     for (key, value) in settings {
         let value = value.as_str().ok_or_else(|| anyhow!("bad settings"))?;
         backup.settings.push((key.clone(), value.to_string()));
+    }
+
+    if version >= 2 {
+        let entries = list_of(&root["journal"], "entries")?
+            .iter()
+            .map(|item| Entry::from_json(date_of(item, "date")?, item))
+            .collect::<anyhow::Result<_>>()?;
+        backup.journal = Some(entries);
     }
     Ok(backup)
 }
