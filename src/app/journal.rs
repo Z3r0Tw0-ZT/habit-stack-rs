@@ -4,7 +4,7 @@
 //! which re-sends everything: doing that on each keystroke would move the
 //! cursor and rebuild the page being typed on.
 
-use super::{background, model, plural, AppWindow, Ctx, JournalEditor, JournalItem, JournalPhoto};
+use super::{background, insights, model, plural, AppWindow, Ctx, JournalEditor, JournalItem, JournalPhoto};
 use crate::journal::MOODS;
 use crate::photos;
 use crate::view_model::AppState;
@@ -201,6 +201,7 @@ fn push_list(app: &AppWindow, state: &AppState) {
 pub(super) fn push_all(app: &AppWindow, state: &AppState) {
     push_page(app, state);
     push_list(app, state);
+    insights::push(app, state);
 }
 
 /// A word about the page, under it.
@@ -301,6 +302,11 @@ pub(super) fn wire(app: &AppWindow, ctx: &Ctx) {
                 push_list(app, state);
             });
         }
+    });
+
+    app.on_insights_shown({
+        let ctx = ctx.clone();
+        move || ctx.run(|app, state| insights::push(app, state))
     });
 
     app.on_journal_show_more({

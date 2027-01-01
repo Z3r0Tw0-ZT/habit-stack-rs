@@ -3,6 +3,7 @@ pub mod android_jni;
 pub mod app;
 pub mod backup;
 pub mod crypto;
+pub mod insights;
 pub mod journal;
 pub mod model;
 pub mod photos;

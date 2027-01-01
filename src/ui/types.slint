@@ -100,6 +100,36 @@ export struct JournalEditor {
     status: string,
 }
 
+// One column of a mood chart.
+export struct MoodPoint {
+    // 1 to 5, or 0 for none.
+    mood: float,
+    // Under the column, where there is room for one.
+    label: string,
+    // Shown when the column is picked.
+    detail: string,
+}
+
+// A habit's average mood on days it was done and days it was not.
+export struct MoodComparison {
+    name: string,
+    emoji: string,
+    color: color,
+    done: float,
+    not_done: float,
+    summary: string,
+}
+
+export struct InsightsView {
+    // What is needed first, or empty when there is enough to show.
+    missing: string,
+    recent: [MoodPoint],
+    recent_summary: string,
+    weekdays: [MoodPoint],
+    habits: [MoodComparison],
+    habits_note: string,
+}
+
 // The journal's passcode and fingerprint unlock.
 export struct LockView {
     on: bool,

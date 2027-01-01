@@ -23,6 +23,7 @@ slint::include_modules!();
 mod background;
 mod backup;
 pub(crate) mod fingerprint;
+mod insights;
 mod journal;
 mod lock;
 

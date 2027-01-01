@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
-import { JournalEditor, JournalItem, JournalPhoto, LockView } from "types.slint";
+import { InsightsView, JournalEditor, JournalItem, JournalPhoto, LockView } from "types.slint";
+import { InsightsSection } from "insights.slint";
 import { LockedJournal } from "lock.slint";
 import {
     Card, SectionLabel, TextField, TextArea, GhostButton, Overlay, Segmented, StepArrow,
@@ -252,7 +253,7 @@ export component JournalPage inherits VerticalLayout {
     in property <color> accent;
     in property <[string]> mood_emojis;
     in property <[string]> mood_labels;
-    /// 0 = write, 1 = entries.
+    /// 0 = write, 1 = entries, 2 = insights.
     in-out property <int> section;
 
     in property <JournalEditor> editor;
@@ -263,6 +264,8 @@ export component JournalPage inherits VerticalLayout {
     in property <string> items_label;
     in property <bool> has_more;
     in-out property <string> query;
+
+    in property <InsightsView> insights;
 
     in property <LockView> lock;
     in property <string> unlock_status;
@@ -305,7 +308,7 @@ export component JournalPage inherits VerticalLayout {
     }
 
     if !root.lock.locked : Segmented {
-        options: [ "Write", "Entries" ];
+        options: [ "Write", "Entries", "Insights" ];
         selected: root.section;
         picked(index) => {
             root.section = index;
@@ -495,5 +498,12 @@ export component JournalPage inherits VerticalLayout {
                 }
             }
         }
+    }
+
+    // --------------------------------------------------------------- insights
+    if !root.lock.locked && root.section == 2 : InsightsSection {
+        view: root.insights;
+        mood_emojis: root.mood_emojis;
+        accent: root.accent;
     }
 }

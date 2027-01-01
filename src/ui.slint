@@ -1,12 +1,12 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "ui/theme.slint";
-import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, JournalPhoto, LockStep, LockView, ReminderView } from "ui/types.slint";
+import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, InsightsView, JournalEditor, JournalItem, JournalPhoto, LockStep, LockView, MoodComparison, MoodPoint, ReminderView } from "ui/types.slint";
 import { BusyOverlay, Cursor, TabBar } from "ui/components.slint";
 import { JournalPage, PhotoViewer } from "ui/journal.slint";
 import { TodayPage, GraphPage, HabitsPage, SettingsPage } from "ui/pages.slint";
 
 // Re-exported so slint-build generates the matching Rust types.
-export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, JournalPhoto, LockStep, LockView, ReminderView, Theme }
+export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, InsightsView, JournalEditor, JournalItem, JournalPhoto, LockStep, LockView, MoodComparison, MoodPoint, ReminderView, Theme }
 
 export component AppWindow inherits Window {
     title: "Habit Stack";
@@ -55,6 +55,7 @@ export component AppWindow inherits Window {
     in property <bool> journal_has_more;
     in-out property <string> journal_query;
     in-out property <int> journal_limit;
+    in property <InsightsView> insights;
 
     in property <LockView> journal_lock;
     in-out property <LockStep> lock_step;
@@ -111,7 +112,9 @@ export component AppWindow inherits Window {
     callback journal_query_edited();
     callback journal_show_more();
     callback journal_entry_picked(date: string);
+    /// The tab, or its Insights section, was opened.
     callback journal_shown();
+    callback insights_shown();
     callback journal_unlock(passcode: string);
     callback journal_lock_now();
     callback journal_erase();
@@ -172,10 +175,17 @@ export component AppWindow inherits Window {
         root.user_active();
         if (root.active_tab == 2) {
             root.journal_shown();
+            // Habits may have been checked off since.
+            if (root.journal_section == 2) {
+                root.insights_shown();
+            }
         }
     }
     changed journal_section => {
         scroll.viewport-y = 0;
+        if (root.journal_section == 2) {
+            root.insights_shown();
+        }
     }
 
     function show_cursor() {
@@ -263,6 +273,7 @@ export component AppWindow inherits Window {
                     items_label: root.journal_items_label;
                     has_more: root.journal_has_more;
                     query <=> root.journal_query;
+                    insights: root.insights;
                     lock: root.journal_lock;
                     unlock_status: root.unlock_status;
                     unlocking: root.unlocking;
