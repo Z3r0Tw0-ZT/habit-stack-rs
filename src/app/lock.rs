@@ -98,7 +98,7 @@ fn rewrite(
                             app.set_lock_step(LockStep::Idle);
                             (key, done.to_string())
                         }
-                        // Back to the fields, which still hold what was typed.
+                        // Back to the fields, for another try.
                         Err(e) => (None, sentence(&e)),
                     };
                     let message = match state.reload_journal(key) {

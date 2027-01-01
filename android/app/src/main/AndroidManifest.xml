@@ -11,6 +11,10 @@
 
     <!-- Open the journal with a fingerprint. Granted without asking. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Android 9 and 10 want this one to tell whether a finger is on record. -->
+    <uses-permission
+        android:name="android.permission.USE_FINGERPRINT"
+        android:maxSdkVersion="29" />
 
     <application
         android:label="@string/app_name"
