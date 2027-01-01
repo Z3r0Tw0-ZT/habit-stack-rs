@@ -65,6 +65,17 @@ public final class Reminders {
                 .createNotificationChannel(channel);
     }
 
+    /** Channels, and the constructor that names one, only exist on Android 8+. */
+    private static Notification.Builder builder(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return new Notification.Builder(context, CHANNEL_ID);
+        }
+        // Matches the channel's high importance, so it still pops up.
+        return new Notification.Builder(context)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setDefaults(Notification.DEFAULT_ALL);
+    }
+
     /** Posts everything currently due, then marks each so it cannot repeat. */
     static void notifyDue(Context context) {
         String dir = filesDir(context);
@@ -90,7 +101,7 @@ public final class Reminders {
                         context, id.hashCode(), open,
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
-                Notification notification = new Notification.Builder(context, CHANNEL_ID)
+                Notification notification = builder(context)
                         .setContentTitle(title)
                         .setContentText("Tap to check in")
                         .setSmallIcon(android.R.drawable.ic_menu_my_calendar)

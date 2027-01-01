@@ -57,11 +57,21 @@ public class MainActivity extends NativeActivity {
         final View root = getWindow().getDecorView();
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             float density = getResources().getDisplayMetrics().density;
-            int mask = WindowInsets.Type.statusBars()
-                    | WindowInsets.Type.navigationBars()
-                    | WindowInsets.Type.displayCutout();
-            Insets bars = insets.getInsets(mask);
-            Reminders.nativeSetInsets(bars.top / density, bars.bottom / density);
+            int top;
+            int bottom;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Insets bars = insets.getInsets(WindowInsets.Type.statusBars()
+                        | WindowInsets.Type.navigationBars()
+                        | WindowInsets.Type.displayCutout());
+                top = bars.top;
+                bottom = bars.bottom;
+            } else {
+                // The typed insets above do not exist before Android 11. The
+                // stable ones also leave the keyboard out.
+                top = insets.getStableInsetTop();
+                bottom = insets.getStableInsetBottom();
+            }
+            Reminders.nativeSetInsets(top / density, bottom / density);
             return view.onApplyWindowInsets(insets);
         });
         root.requestApplyInsets();
