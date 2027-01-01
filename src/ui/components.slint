@@ -207,6 +207,8 @@ export component TextField inherits Rectangle {
     callback accepted();
     callback edited();
 
+    property <bool> moving_cursor;
+
     height: 44px;
     // A TextInput narrower than 1px cannot take focus.
     min-width: 1px;
@@ -242,6 +244,16 @@ export component TextField inherits Rectangle {
         vertical-alignment: center;
         single-line: true;
         input-type: root.secret ? InputType.password : InputType.text;
+        // Slint 1.15 puts the cursor in the wrong place when a password is
+        // clicked, because it measures the text instead of the dots shown for
+        // it. What is typed next would end up in the middle, unseen.
+        cursor-position-changed => {
+            if (root.secret && !root.moving_cursor) {
+                root.moving_cursor = true;
+                self.set-selection-offsets(1000000, 1000000);
+                root.moving_cursor = false;
+            }
+        }
         accepted => {
             root.accepted();
         }

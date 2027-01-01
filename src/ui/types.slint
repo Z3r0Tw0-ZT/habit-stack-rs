@@ -100,6 +100,25 @@ export struct JournalEditor {
     status: string,
 }
 
+// The journal's passcode and fingerprint unlock.
+export struct LockView {
+    on: bool,
+    // Has a passcode that has not been entered yet.
+    locked: bool,
+    hint: string,
+    // False on phones without one set up, and everywhere but Android.
+    can_use_fingerprint: bool,
+    fingerprint: bool,
+}
+
+// Where Settings → Privacy is in changing the passcode.
+export enum LockStep {
+    idle,
+    turn-on,
+    change,
+    turn-off,
+}
+
 export struct JournalPhoto {
     id: string,
     // Empty while it is being opened.

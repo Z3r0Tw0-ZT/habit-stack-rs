@@ -43,6 +43,19 @@ public final class Reminders {
     /** The app is leaving the screen; saves what is still being written. */
     static native void nativePaused();
 
+    static native void nativeResumed();
+
+    /** The journal's key, sealed by the phone; see {@link Fingerprint}. */
+    static native void nativeFingerprintSealed(byte[] sealedKey);
+
+    static native void nativeFingerprintOpened(byte[] journalKey);
+
+    /** What the phone sealed can no longer be opened. */
+    static native void nativeFingerprintGone();
+
+    /** The reason is empty when the user cancelled. */
+    static native void nativeFingerprintFailed(String reason);
+
     /** Hands Rust a picture picked for the journal. */
     static native void nativePhotoPicked(byte[] photo);
 

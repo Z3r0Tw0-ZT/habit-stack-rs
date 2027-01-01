@@ -1,6 +1,7 @@
 //! The journal: one entry per day, with a mood, an optional writing prompt and
-//! free text, and a few photos.
+//! free text, and a few photos. A passcode can keep all of it encrypted.
 
+use crate::crypto::{JournalKey, Lock};
 use crate::photos;
 use crate::storage::Storage;
 use anyhow::{anyhow, bail, Context};
@@ -8,6 +9,10 @@ use chrono::{Datelike, NaiveDate};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
+
+pub mod lock;
+
+use lock::{entry_label, photo_label};
 
 pub const MOODS: [(&str, &str); 5] = [
     ("\u{1F61E}", "Awful"),
@@ -157,29 +162,127 @@ pub struct Journal {
     /// The day on the page. Edits land here first and reach storage in `save`.
     draft: Entry,
     unsaved: bool,
+    /// Present while there is a passcode.
+    lock: Option<Lock>,
+    /// Present while there is a passcode and it has been entered.
+    key: Option<JournalKey>,
+    frozen: bool,
 }
 
 impl Journal {
+    /// With a passcode on it, the journal is locked and looks empty until
+    /// `unlock`.
     pub fn load(storage: &Storage, today: NaiveDate) -> anyhow::Result<Self> {
-        let mut entries = BTreeMap::new();
+        let mut journal = Self {
+            entries: BTreeMap::new(),
+            draft: Entry::new(today),
+            unsaved: false,
+            lock: storage.journal_lock()?,
+            key: None,
+            frozen: false,
+        };
+        if journal.lock.is_none() {
+            journal.read(storage)?;
+        }
+        Ok(journal)
+    }
+
+    /// Fills in the entries and shows the day the page is on.
+    fn read(&mut self, storage: &Storage) -> anyhow::Result<()> {
+        self.entries.clear();
         for (date, payload) in storage.journal_rows()? {
             // One unreadable day must not cost the user all the others.
-            if let Ok(entry) = Entry::from_payload(date, &payload) {
-                entries.insert(date, entry);
+            let entry = self
+                .opened(&entry_label(date), payload)
+                .and_then(|payload| Entry::from_payload(date, &payload));
+            if let Ok(entry) = entry {
+                self.entries.insert(date, entry);
             }
         }
         for (id, date) in storage.photo_ids()? {
-            if let Some(entry) = entries.get_mut(&date) {
+            if let Some(entry) = self.entries.get_mut(&date) {
                 entry.photos.push(id);
             }
         }
-        let mut journal = Self {
-            entries,
-            draft: Entry::new(today),
-            unsaved: false,
-        };
-        journal.show(today);
-        Ok(journal)
+        self.show(self.draft.date);
+        Ok(())
+    }
+
+    pub fn has_passcode(&self) -> bool {
+        self.lock.is_some()
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.lock.is_some() && self.key.is_none()
+    }
+
+    /// The sealed key, for checking a passcode on another thread.
+    pub fn sealed_key(&self) -> Option<&Lock> {
+        self.lock.as_ref()
+    }
+
+    /// The key of an unlocked journal that has a passcode.
+    pub fn key(&self) -> Option<&JournalKey> {
+        self.key.as_ref()
+    }
+
+    pub fn unlock(&mut self, storage: &Storage, key: JournalKey) -> anyhow::Result<()> {
+        if !self.is_locked() {
+            return Ok(());
+        }
+        self.key = Some(key);
+        let read = self.read(storage);
+        // A key that opens nothing is not this journal's, and new entries
+        // written with it could not be opened with the right one.
+        if read.is_err() || (self.entries.is_empty() && !storage.journal_rows()?.is_empty()) {
+            self.key = None;
+            read?;
+            bail!("this is not the key to your journal");
+        }
+        Ok(())
+    }
+
+    /// Saves the page, then forgets the key and everything it opened. Does
+    /// nothing without a passcode.
+    pub fn lock(&mut self, storage: &Storage) -> anyhow::Result<()> {
+        if self.lock.is_none() || self.key.is_none() {
+            return Ok(());
+        }
+        self.save(storage)?;
+        self.key = None;
+        self.entries.clear();
+        self.draft = Entry::new(self.draft.date);
+        Ok(())
+    }
+
+    /// Refuses every change from here on, because another thread is about to
+    /// rewrite the journal. Load it again afterwards.
+    pub fn freeze(&mut self) {
+        self.frozen = true;
+    }
+
+    fn check_writable(&self) -> anyhow::Result<()> {
+        if self.is_locked() {
+            bail!("the journal is locked");
+        }
+        if self.frozen {
+            bail!("the journal is busy");
+        }
+        Ok(())
+    }
+
+    fn sealed(&self, label: &str, contents: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+        match &self.key {
+            Some(key) => key.seal(label, &contents),
+            None => Ok(contents),
+        }
+    }
+
+    fn opened(&self, label: &str, contents: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+        match &self.key {
+            Some(key) => key.open(label, &contents),
+            None => Ok(contents),
+        }
     }
 
     /// The day on the page, including edits that are not saved yet.
@@ -252,7 +355,7 @@ impl Journal {
         if !self.unsaved {
             return Ok(());
         }
-        write(storage, &self.draft)?;
+        self.write(storage, &self.draft)?;
         self.settle();
         Ok(())
     }
@@ -267,6 +370,15 @@ impl Journal {
         self.unsaved = false;
     }
 
+    fn write(&self, storage: &Storage, entry: &Entry) -> anyhow::Result<()> {
+        self.check_writable()?;
+        if entry.is_blank() {
+            return storage.delete_journal_row(entry.date);
+        }
+        let payload = self.sealed(&entry_label(entry.date), entry.to_payload())?;
+        storage.put_journal_row(entry.date, &payload)
+    }
+
     /// Puts a picture made by `photos::prepare` on the page, and saves it.
     pub fn add_photo(&mut self, storage: &Storage, jpeg: &[u8]) -> anyhow::Result<()> {
         if self.draft.photos.len() >= photos::MAX_PER_ENTRY {
@@ -276,8 +388,9 @@ impl Journal {
         let mut page = self.draft.clone();
         page.photos.push(id);
         storage.in_transaction(|| {
-            write(storage, &page)?;
-            storage.add_photo(id, page.date, jpeg)
+            self.write(storage, &page)?;
+            let payload = self.sealed(&photo_label(id), jpeg.to_vec())?;
+            storage.add_photo(id, page.date, &payload)
         })?;
         self.draft = page;
         self.settle();
@@ -290,7 +403,7 @@ impl Journal {
         page.photos.retain(|photo| *photo != id);
         storage.in_transaction(|| {
             storage.delete_photo(id)?;
-            write(storage, &page)
+            self.write(storage, &page)
         })?;
         self.draft = page;
         self.settle();
@@ -299,7 +412,7 @@ impl Journal {
 
     /// The stored picture, as a JPEG.
     pub fn photo(&self, storage: &Storage, id: Uuid) -> anyhow::Result<Vec<u8>> {
-        storage.photo(id)
+        self.opened(&photo_label(id), storage.photo(id)?)
     }
 
     /// Entries containing `query` in their text or prompt, newest first: at
@@ -329,14 +442,6 @@ impl Journal {
             }
         }
         (hits, total)
-    }
-}
-
-fn write(storage: &Storage, entry: &Entry) -> anyhow::Result<()> {
-    if entry.is_blank() {
-        storage.delete_journal_row(entry.date)
-    } else {
-        storage.put_journal_row(entry.date, &entry.to_payload())
     }
 }
 

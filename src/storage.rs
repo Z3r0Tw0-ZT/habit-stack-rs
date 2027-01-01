@@ -99,6 +99,9 @@ impl Storage {
         self.conn.execute_batch(
             r#"
             PRAGMA foreign_keys = ON;
+            -- Overwrites what is deleted or replaced, so the readable journal is
+            -- gone from the file once it has a passcode.
+            PRAGMA secure_delete = ON;
 
             CREATE TABLE IF NOT EXISTS habits (
                 id TEXT PRIMARY KEY,
@@ -192,14 +195,14 @@ impl Storage {
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     salt BLOB NOT NULL,
                     work_factor INTEGER NOT NULL,
-                    wrapped_key BLOB NOT NULL
+                    sealed_key BLOB NOT NULL
                 );
 
                 -- Present only while fingerprint unlock is on. Means nothing
                 -- on any other device, so it never goes into a backup.
                 CREATE TABLE journal_biometric (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
-                    wrapped_key BLOB NOT NULL
+                    sealed_key BLOB NOT NULL
                 );
 
                 CREATE TABLE pet (
@@ -507,8 +510,11 @@ impl Storage {
             // no reason to throw the current one away.
             if let Some(journal) = &backup.journal {
                 self.clear_journal()?;
-                for entry in journal {
-                    self.put_journal_row(entry.date, &entry.to_payload())?;
+                if let Some(lock) = &journal.lock {
+                    self.set_journal_lock(lock)?;
+                }
+                for day in &journal.days {
+                    self.put_journal_row(day.date, &day.payload)?;
                 }
             }
             Ok(())

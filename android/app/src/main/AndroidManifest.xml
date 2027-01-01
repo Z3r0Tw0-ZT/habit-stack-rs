@@ -9,6 +9,9 @@
     <!-- Alarms do not survive a reboot; re-arm them on boot. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- Open the journal with a fingerprint. Granted without asking. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
     <application
         android:label="@string/app_name"
         android:theme="@style/AppTheme"

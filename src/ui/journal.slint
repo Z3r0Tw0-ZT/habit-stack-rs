@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
-import { JournalEditor, JournalItem, JournalPhoto } from "types.slint";
+import { JournalEditor, JournalItem, JournalPhoto, LockView } from "types.slint";
+import { LockedJournal } from "lock.slint";
 import {
     Card, SectionLabel, TextField, TextArea, GhostButton, Overlay, Segmented, StepArrow,
 } from "components.slint";
@@ -263,6 +264,16 @@ export component JournalPage inherits VerticalLayout {
     in property <bool> has_more;
     in-out property <string> query;
 
+    in property <LockView> lock;
+    in property <string> unlock_status;
+    in property <bool> unlocking;
+    in property <bool> offer_fingerprint;
+
+    callback unlock(passcode: string);
+    callback use_fingerprint();
+    callback turn_on_fingerprint();
+    callback lock_now();
+    callback erase();
     callback day_shift(days: int);
     callback mood_picked(mood: int);
     callback text_edited(text: string);
@@ -277,7 +288,23 @@ export component JournalPage inherits VerticalLayout {
     spacing: Theme.sp_4;
     alignment: start;
 
-    Segmented {
+    if root.lock.locked : LockedJournal {
+        accent: root.accent;
+        lock: root.lock;
+        status: root.unlock_status;
+        busy: root.unlocking;
+        unlock(passcode) => {
+            root.unlock(passcode);
+        }
+        use_fingerprint => {
+            root.use_fingerprint();
+        }
+        erase => {
+            root.erase();
+        }
+    }
+
+    if !root.lock.locked : Segmented {
         options: [ "Write", "Entries" ];
         selected: root.section;
         picked(index) => {
@@ -286,7 +313,7 @@ export component JournalPage inherits VerticalLayout {
     }
 
     // ------------------------------------------------------------------ write
-    if root.section == 0 : Card {
+    if !root.lock.locked && root.section == 0 : Card {
         VerticalLayout {
             padding: Theme.sp_4;
             spacing: Theme.sp_3;
@@ -408,7 +435,7 @@ export component JournalPage inherits VerticalLayout {
         }
     }
 
-    if root.section == 0 : Text {
+    if !root.lock.locked && root.section == 0 : Text {
         text: root.editor.status;
         font-size: Theme.fs_caption;
         color: Theme.text_faint;
@@ -416,8 +443,23 @@ export component JournalPage inherits VerticalLayout {
         wrap: word-wrap;
     }
 
+    if !root.lock.locked && root.lock.on && root.offer_fingerprint && root.lock.can_use_fingerprint : GhostButton {
+        label: "Turn fingerprint unlock back on";
+        tint: root.accent;
+        clicked => {
+            root.turn_on_fingerprint();
+        }
+    }
+    if !root.lock.locked && root.lock.on && root.section == 0 : GhostButton {
+        label: "Lock now";
+        tint: Theme.text_muted;
+        clicked => {
+            root.lock_now();
+        }
+    }
+
     // ---------------------------------------------------------------- entries
-    if root.section == 1 : TextField {
+    if !root.lock.locked && root.section == 1 : TextField {
         placeholder: "Search your journal";
         text <=> root.query;
         edited => {
@@ -425,7 +467,7 @@ export component JournalPage inherits VerticalLayout {
         }
     }
 
-    if root.section == 1 : Text {
+    if !root.lock.locked && root.section == 1 : Text {
         text: root.items_label;
         font-size: Theme.fs_caption;
         color: Theme.text_faint;
@@ -433,7 +475,7 @@ export component JournalPage inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    if root.section == 1 && root.items.length > 0 : Card {
+    if !root.lock.locked && root.section == 1 && root.items.length > 0 : Card {
         VerticalLayout {
             padding: Theme.sp_1;
             spacing: 2px;

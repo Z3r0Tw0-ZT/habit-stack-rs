@@ -1,12 +1,13 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DataStep, HabitGraph, HabitItem, HabitStats, ReminderView } from "types.slint";
+import { DataStep, HabitGraph, HabitItem, HabitStats, LockStep, LockView, ReminderView } from "types.slint";
 import {
     Card, SectionLabel, StatBlock, Dot, HabitMark, HabitRow,
     SwatchGrid, EmojiGrid, TextField, GhostButton, Segmented, SettingRow,
     ReminderEditor,
 } from "components.slint";
 import { ContributionGraph, GraphKey } from "graph.slint";
+import { LockSettings } from "lock.slint";
 
 // Landing page: totals, then one self-contained block per habit.
 export component GraphPage inherits VerticalLayout {
@@ -484,6 +485,9 @@ export component SettingsPage inherits VerticalLayout {
     in property <int> accent_index;
     in property <int> graph_weeks;
     in property <bool> week_start_sunday;
+    in property <LockView> journal_lock;
+    in-out property <LockStep> lock_step;
+    in-out property <string> lock_status;
     in-out property <DataStep> data_step;
     in-out property <string> backup_status;
     in property <string> restore_prompt;
@@ -492,6 +496,10 @@ export component SettingsPage inherits VerticalLayout {
     callback accent_picked(index: int);
     callback graph_weeks_picked(weeks: int);
     callback week_start_picked(sunday: bool);
+    callback lock_turn_on(passcode: string, repeated: string);
+    callback lock_change(current: string, passcode: string, repeated: string);
+    callback lock_turn_off(current: string);
+    callback fingerprint_toggled(on: bool);
     callback backup_requested(password: string, repeated: string);
     callback restore_requested();
     callback restore_password_entered(password: string);
@@ -572,6 +580,29 @@ export component SettingsPage inherits VerticalLayout {
                     }
                 }
             }
+        }
+    }
+
+    SectionLabel {
+        text: "PRIVACY";
+    }
+
+    LockSettings {
+        accent: root.accent;
+        lock: root.journal_lock;
+        step <=> root.lock_step;
+        status <=> root.lock_status;
+        turn_on(passcode, repeated) => {
+            root.lock_turn_on(passcode, repeated);
+        }
+        change(current, passcode, repeated) => {
+            root.lock_change(current, passcode, repeated);
+        }
+        turn_off(current) => {
+            root.lock_turn_off(current);
+        }
+        fingerprint_toggled(on) => {
+            root.fingerprint_toggled(on);
         }
     }
 

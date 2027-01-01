@@ -17,6 +17,7 @@ import android.util.Log;
 import android.util.Size;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
@@ -155,6 +156,37 @@ public class MainActivity extends NativeActivity {
                     .setType("image/*");
             startPicker(files, REQUEST_PHOTO);
         });
+    }
+
+    /**
+     * Called from Rust. Keeps what is on screen out of the list of recent apps,
+     * and out of screenshots, while the journal has a passcode.
+     */
+    public void hideFromRecents(boolean hide) {
+        runOnUiThread(() -> {
+            if (hide) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+        });
+    }
+
+    /** Called from Rust, like the three below. */
+    public boolean isFingerprintAvailable() {
+        return Fingerprint.isAvailable(this);
+    }
+
+    public void sealWithFingerprint(byte[] journalKey) {
+        runOnUiThread(() -> Fingerprint.seal(this, journalKey));
+    }
+
+    public void openWithFingerprint(byte[] sealedKey) {
+        runOnUiThread(() -> Fingerprint.open(this, sealedKey));
+    }
+
+    public void forgetFingerprint() {
+        Fingerprint.forget();
     }
 
     private void startPicker(Intent intent, int request) {
@@ -308,6 +340,12 @@ public class MainActivity extends NativeActivity {
             out.write(chunk, 0, count);
         }
         return true;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Reminders.nativeResumed();
     }
 
     @Override

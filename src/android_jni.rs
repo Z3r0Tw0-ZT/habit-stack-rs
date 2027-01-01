@@ -1,12 +1,14 @@
-//! JNI surface for the Android reminder receiver, backups and photos.
+//! JNI surface for the Android reminder receiver, and for what only the activity
+//! can do: file and photo screens, and fingerprints.
 //!
 //! The receiver is a thin Java shim that asks these functions what is due and
 //! when to wake next; the decisions stay in `crate::reminders`, where they are
 //! unit-tested, rather than being reimplemented against the Android APIs.
 //!
-//! Calls go Java -> Rust, except the `open_*_picker` functions: only the
-//! activity can open the system's file screens.
+//! Calls go Java -> Rust, except for the functions that use `with_activity`.
+//! Those ask for something, and the answer arrives later as a call from Java.
 
+use crate::app::fingerprint::Outcome;
 use crate::reminders;
 use crate::storage::Storage;
 use chrono::Local;
@@ -25,9 +27,9 @@ pub fn set_app(app: AndroidApp) {
 }
 
 /// Runs one Java call against the activity.
-fn with_activity(
-    call: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<()>,
-) -> anyhow::Result<()> {
+fn with_activity<T>(
+    call: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>,
+) -> anyhow::Result<T> {
     let app = APP
         .get()
         .ok_or_else(|| anyhow::anyhow!("the app is not ready"))?;
@@ -97,6 +99,106 @@ pub fn take_picked_photo() -> Option<Vec<u8>> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
+}
+
+/// Keeps the app's contents out of the recent apps list, and screenshots.
+pub fn hide_from_recents(hide: bool) {
+    // Best effort: there is nothing the user could do about a failure.
+    let _ = with_activity(|env, activity| {
+        env.call_method(activity, "hideFromRecents", "(Z)V", &[hide.into()])?;
+        Ok(())
+    });
+}
+
+pub fn fingerprint_available() -> bool {
+    with_activity(|env, activity| {
+        env.call_method(activity, "isFingerprintAvailable", "()Z", &[])?
+            .z()
+    })
+    .unwrap_or(false)
+}
+
+/// Asks for a fingerprint and has the phone seal the journal's key.
+pub fn fingerprint_seal(key: &[u8]) -> anyhow::Result<()> {
+    call_with_bytes("sealWithFingerprint", key)
+}
+
+/// Asks for a fingerprint and has the phone open what it sealed.
+pub fn fingerprint_open(sealed_key: &[u8]) -> anyhow::Result<()> {
+    call_with_bytes("openWithFingerprint", sealed_key)
+}
+
+fn call_with_bytes(method: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    with_activity(|env, activity| {
+        let bytes = env.byte_array_from_slice(bytes)?;
+        env.call_method(activity, method, "([B)V", &[(&bytes).into()])?;
+        Ok(())
+    })
+}
+
+/// Deletes the phone's own key, once nothing sealed with it is left.
+pub fn fingerprint_forget() {
+    let _ = with_activity(|env, activity| {
+        env.call_method(activity, "forgetFingerprint", "()V", &[])?;
+        Ok(())
+    });
+}
+
+/// The last answer from the fingerprint window, until the UI takes it.
+static FINGERPRINT: Mutex<Option<Outcome>> = Mutex::new(None);
+
+pub fn take_fingerprint_outcome() -> Option<Outcome> {
+    FINGERPRINT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
+fn deliver(outcome: Outcome) {
+    *FINGERPRINT.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
+    if let Some(weak) = crate::app::WINDOW.get() {
+        let _ = weak.upgrade_in_event_loop(|app| app.invoke_journal_fingerprint_done());
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_habitstack_Reminders_nativeFingerprintSealed<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    sealed_key: JByteArray<'local>,
+) {
+    if let Ok(sealed_key) = env.convert_byte_array(&sealed_key) {
+        deliver(Outcome::Sealed(sealed_key));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_habitstack_Reminders_nativeFingerprintOpened<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    key: JByteArray<'local>,
+) {
+    if let Ok(key) = env.convert_byte_array(&key) {
+        deliver(Outcome::Opened(key));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_habitstack_Reminders_nativeFingerprintGone<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    deliver(Outcome::Gone);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_habitstack_Reminders_nativeFingerprintFailed<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    reason: JString<'local>,
+) {
+    let reason = env.get_string(&reason).map(String::from).unwrap_or_default();
+    deliver(Outcome::Failed(reason));
 }
 
 fn db_path(env: &mut JNIEnv, files_dir: &JString) -> Option<PathBuf> {
@@ -176,6 +278,17 @@ pub extern "system" fn Java_dev_habitstack_Reminders_nativePaused<'local>(
 ) {
     if let Some(weak) = crate::app::WINDOW.get() {
         let _ = weak.upgrade_in_event_loop(|app| app.invoke_app_paused());
+    }
+}
+
+/// The app is back on screen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_habitstack_Reminders_nativeResumed<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    if let Some(weak) = crate::app::WINDOW.get() {
+        let _ = weak.upgrade_in_event_loop(|app| app.invoke_app_resumed());
     }
 }
 

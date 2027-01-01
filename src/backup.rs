@@ -9,6 +9,7 @@
 //! Version 1 backups were the bare JSON, unencrypted. They can still be
 //! restored but are no longer written.
 
+use crate::crypto::Lock;
 use crate::journal::Entry;
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
 use crate::photos;
@@ -16,6 +17,7 @@ use crate::storage::Storage;
 use age::secrecy::SecretString;
 use age::{DecryptError, Decryptor, Encryptor};
 use anyhow::{anyhow, bail, Context};
+use base64::prelude::{Engine, BASE64_STANDARD};
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use serde_json::{json, Value};
 use std::fs::File;
@@ -58,7 +60,22 @@ pub struct Backup {
     pub reminders: Vec<Reminder>,
     pub settings: Vec<(String, String)>,
     /// `None` in backups from before there was a journal.
-    pub journal: Option<Vec<Entry>>,
+    pub journal: Option<JournalCopy>,
+}
+
+/// The journal exactly as it is stored. With a passcode on it, that means
+/// encrypted: a backup neither needs the passcode nor gets around it.
+#[derive(Debug, Clone)]
+pub struct JournalCopy {
+    pub lock: Option<Lock>,
+    pub days: Vec<JournalDay>,
+}
+
+#[derive(Debug, Clone)]
+pub struct JournalDay {
+    pub date: NaiveDate,
+    pub payload: Vec<u8>,
+    pub photos: Vec<Uuid>,
 }
 
 /// Every habit (archived ones too) with its check-ins and reminder, the app
@@ -113,12 +130,16 @@ pub fn to_json(storage: &Storage, now: NaiveDateTime) -> anyhow::Result<String> 
         .map(|(key, value)| (key, Value::String(value)))
         .collect();
 
+    let lock = storage.journal_lock()?;
     let photos = storage.photo_ids()?;
     let journal = storage
         .journal_rows()?
         .iter()
         .map(|(date, payload)| {
-            let mut item = Entry::from_payload(*date, payload)?.to_json();
+            let mut item = match lock {
+                Some(_) => json!({ "sealed": BASE64_STANDARD.encode(payload) }),
+                None => Entry::from_payload(*date, payload)?.to_json(),
+            };
             item["date"] = date.to_string().into();
             item["photos"] = photos
                 .iter()
@@ -128,13 +149,21 @@ pub fn to_json(storage: &Storage, now: NaiveDateTime) -> anyhow::Result<String> 
             Ok(item)
         })
         .collect::<anyhow::Result<Vec<Value>>>()?;
+    // Fingerprint unlock is left out: it only ever works on this device.
+    let lock = lock.map(|lock| {
+        json!({
+            "salt": BASE64_STANDARD.encode(lock.salt),
+            "work_factor": lock.work_factor,
+            "sealed_key": BASE64_STANDARD.encode(lock.sealed_key),
+        })
+    });
 
     Ok(serde_json::to_string_pretty(&json!({
         "format_version": FORMAT_VERSION,
         "created_at": now.format("%Y-%m-%dT%H:%M:%S").to_string(),
         "habits": habits,
         "settings": settings,
-        "journal": { "entries": journal },
+        "journal": { "lock": lock, "entries": journal },
     }))?)
 }
 
@@ -274,10 +303,10 @@ pub fn restore(storage: &Storage, path: &Path, password: &SecretString) -> anyho
             let backup = read_data_item(&mut items)?;
             storage.replace_all(&backup)?;
             // The photos follow in the order `data.json` names them.
-            for entry in backup.journal.iter().flatten() {
-                for id in &entry.photos {
+            for day in backup.journal.iter().flat_map(|journal| &journal.days) {
+                for id in &day.photos {
                     let photo = read_item(&mut items, &photo_name(*id), MAX_PHOTO_BYTES)?;
-                    storage.add_photo(*id, entry.date, &photo)?;
+                    storage.add_photo(*id, day.date, &photo)?;
                 }
             }
             if items.next().is_some() {
@@ -403,17 +432,39 @@ pub fn parse(text: &str) -> anyhow::Result<Backup> {
     }
 
     if version >= 2 {
-        let entries = list_of(&root["journal"], "entries")?
-            .iter()
-            .map(|item| {
-                let mut entry = Entry::from_json(date_of(item, "date")?, item)?;
-                entry.photos = photos_of(item)?;
-                Ok(entry)
-            })
-            .collect::<anyhow::Result<_>>()?;
-        backup.journal = Some(entries);
+        backup.journal = Some(parse_journal(&root["journal"])?);
     }
     Ok(backup)
+}
+
+fn parse_journal(journal: &Value) -> anyhow::Result<JournalCopy> {
+    let lock = match &journal["lock"] {
+        Value::Null => None,
+        item => {
+            let lock = Lock {
+                salt: bytes_of(item, "salt")?,
+                work_factor: number_of(item, "work_factor", 1, u8::MAX.into())? as u8,
+                sealed_key: bytes_of(item, "sealed_key")?,
+            };
+            lock.check()?;
+            Some(lock)
+        }
+    };
+    let days = list_of(journal, "entries")?
+        .iter()
+        .map(|item| {
+            let date = date_of(item, "date")?;
+            Ok(JournalDay {
+                date,
+                payload: match lock {
+                    Some(_) => bytes_of(item, "sealed")?,
+                    None => Entry::from_json(date, item)?.to_payload(),
+                },
+                photos: photos_of(item)?,
+            })
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(JournalCopy { lock, days })
 }
 
 fn parse_reminder(habit_id: Uuid, item: &Value) -> anyhow::Result<Reminder> {
@@ -459,6 +510,12 @@ fn optional_text(item: &Value, key: &str) -> anyhow::Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(text_of(item, key)?.to_string()))
+}
+
+fn bytes_of(item: &Value, key: &str) -> anyhow::Result<Vec<u8>> {
+    BASE64_STANDARD
+        .decode(text_of(item, key)?)
+        .map_err(|_| anyhow!("bad {key}"))
 }
 
 fn list_of<'a>(item: &'a Value, key: &str) -> anyhow::Result<&'a Vec<Value>> {

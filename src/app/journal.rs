@@ -203,7 +203,12 @@ pub(super) fn push_all(app: &AppWindow, state: &AppState) {
     push_list(app, state);
 }
 
-fn save(app: &AppWindow, state: &mut AppState) {
+/// A word about the page, under it.
+pub(super) fn push_status(app: &AppWindow, state: &AppState, status: &str) {
+    push_editor(app, state, status);
+}
+
+pub(super) fn save(app: &AppWindow, state: &mut AppState) {
     if !state.journal.is_unsaved() {
         return;
     }
@@ -308,11 +313,6 @@ pub(super) fn wire(app: &AppWindow, ctx: &Ctx) {
         }
     });
 
-    // Android may close the app at any time once it is in the background.
-    app.on_app_paused({
-        let ctx = ctx.clone();
-        move || ctx.run(save)
-    });
 }
 
 fn wire_photos(app: &AppWindow, ctx: &Ctx) {
@@ -331,7 +331,7 @@ fn wire_photos(app: &AppWindow, ctx: &Ctx) {
                 asked_on.set(Some(date));
                 #[cfg(target_os = "android")]
                 let opened = {
-                    let _ = opening;
+                    opening.watch.borrow_mut().picking();
                     crate::android_jni::open_photo_picker()
                 };
                 #[cfg(not(target_os = "android"))]

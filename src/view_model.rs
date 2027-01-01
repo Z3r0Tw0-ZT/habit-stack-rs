@@ -1,3 +1,4 @@
+use crate::crypto::JournalKey;
 use crate::journal::Journal;
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
 use crate::reminders::{self, DueReminder};
@@ -312,6 +313,17 @@ impl AppState {
         self.load_settings()?;
         self.journal = Journal::load(&self.storage, self.today)?;
         self.refresh()?;
+        Ok(())
+    }
+
+    /// Reads the journal again after another thread has rewritten it. It is open
+    /// afterwards if it was before, or if `key` is given and fits.
+    pub fn reload_journal(&mut self, key: Option<JournalKey>) -> anyhow::Result<()> {
+        let key = key.or_else(|| self.journal.key().cloned());
+        self.journal = Journal::load(&self.storage, self.today)?;
+        if let Some(key) = key {
+            self.journal.unlock(&self.storage, key)?;
+        }
         Ok(())
     }
 

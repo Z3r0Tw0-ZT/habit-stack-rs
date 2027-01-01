@@ -1,5 +1,6 @@
 //! Slint wiring: builds the UI models from `AppState` and owns the callbacks.
 
+use crate::journal::lock::Watch;
 use crate::model::{Reminder, ScheduleKind};
 use crate::view_model::{
     habit_color, hex_of, AppState, ReminderTarget, ThemeMode, WeekStart, EMOJI_PALETTE,
@@ -9,7 +10,7 @@ use chrono::Local;
 use slint::{Color, ModelRc, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How often the reminder tick runs. Deliberately short: Slint timers run on a
 /// monotonic clock that pauses while the machine sleeps, so one long timer to
@@ -21,17 +22,21 @@ slint::include_modules!();
 
 mod background;
 mod backup;
+pub(crate) mod fingerprint;
 mod journal;
+mod lock;
 
 /// What a callback needs to do its work.
 #[derive(Clone)]
 struct Ctx {
     app: slint::Weak<AppWindow>,
     state: Rc<RefCell<AppState>>,
+    watch: Rc<RefCell<Watch>>,
 }
 
 impl Ctx {
     fn run(&self, work: impl FnOnce(&AppWindow, &mut AppState)) {
+        self.watch.borrow_mut().active(SystemTime::now());
         if let Some(app) = self.app.upgrade() {
             work(&app, &mut self.state.borrow_mut());
         }
@@ -363,7 +368,7 @@ pub fn run() {
     ))));
 
     push_state(&app, &state);
-    journal::push_all(&app, &state);
+    lock::push_all(&app, &state);
 
     #[cfg(target_os = "android")]
     let _ = WINDOW.set(app.as_weak());
@@ -477,9 +482,11 @@ pub fn run() {
     let ctx = Ctx {
         app: app.as_weak(),
         state: shared.clone(),
+        watch: Rc::new(RefCell::new(Watch::new(SystemTime::now()))),
     };
     backup::wire(&app, &shared);
     journal::wire(&app, &ctx);
+    lock::wire(&app, &ctx);
 
     // Clearing the fields is a UI concern, so these sit outside the macro.
     app.on_add_habit_requested({
@@ -515,7 +522,9 @@ pub fn run() {
     tick.start(TimerMode::Repeated, TICK, {
         let weak = weak.clone();
         let shared = shared.clone();
+        let ctx = ctx.clone();
         move || {
+            lock::lock_if_expired(&ctx);
             let Some(app) = weak.upgrade() else { return };
             // A UI callback may hold the borrow; skip rather than panic.
             let Ok(mut state) = shared.try_borrow_mut() else {
@@ -535,7 +544,7 @@ pub fn run() {
     app.run().expect("Failed to run app");
 
     // Closing the window can beat the autosave timer.
-    app.invoke_app_paused();
+    journal::save(&app, &mut shared.borrow_mut());
 }
 
 #[cfg(test)]

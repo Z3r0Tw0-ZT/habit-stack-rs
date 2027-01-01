@@ -1,12 +1,12 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "ui/theme.slint";
-import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, JournalPhoto, ReminderView } from "ui/types.slint";
+import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, JournalPhoto, LockStep, LockView, ReminderView } from "ui/types.slint";
 import { BusyOverlay, Cursor, TabBar } from "ui/components.slint";
 import { JournalPage, PhotoViewer } from "ui/journal.slint";
 import { TodayPage, GraphPage, HabitsPage, SettingsPage } from "ui/pages.slint";
 
 // Re-exported so slint-build generates the matching Rust types.
-export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, JournalPhoto, ReminderView, Theme }
+export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, JournalPhoto, LockStep, LockView, ReminderView, Theme }
 
 export component AppWindow inherits Window {
     title: "Habit Stack";
@@ -56,6 +56,17 @@ export component AppWindow inherits Window {
     in-out property <string> journal_query;
     in-out property <int> journal_limit;
 
+    in property <LockView> journal_lock;
+    in-out property <LockStep> lock_step;
+    /// Results shown in Settings and above the passcode field.
+    in-out property <string> lock_status;
+    in-out property <string> unlock_status;
+    in property <bool> unlocking;
+    /// Fingerprint unlock stopped working through no choice of the user's.
+    in property <bool> offer_fingerprint;
+    /// What the journal is being rewritten for, or empty.
+    in property <string> journal_busy;
+
     in-out property <string> new_habit_name;
     in-out property <int> new_color_index;
     /// -1 means no emoji.
@@ -100,8 +111,22 @@ export component AppWindow inherits Window {
     callback journal_query_edited();
     callback journal_show_more();
     callback journal_entry_picked(date: string);
-    /// The app is leaving the screen, or something needs everything saved.
+    callback journal_shown();
+    callback journal_unlock(passcode: string);
+    callback journal_lock_now();
+    callback journal_erase();
+    callback journal_fingerprint_asked();
+    /// Called from Rust once the Android activity has an answer.
+    callback journal_fingerprint_done();
+    callback lock_turn_on(passcode: string, repeated: string);
+    callback lock_change(current: string, passcode: string, repeated: string);
+    callback lock_turn_off(current: string);
+    callback fingerprint_toggled(on: bool);
+    /// The user is reading or typing, which no other callback may show.
+    callback user_active();
+    /// The app is leaving the screen, and is back. Android only.
     callback app_paused();
+    callback app_resumed();
 
     // How much of the window the phone's keyboard covers. Measured from the
     // keyboard's top edge, so it is right whether or not Android has already
@@ -130,6 +155,11 @@ export component AppWindow inherits Window {
     property <int> cursor_moves: Cursor.moves;
     changed cursor_moves => {
         root.show_cursor();
+        root.user_active();
+    }
+    property <length> scrolled_to: scroll.viewport-y;
+    changed scrolled_to => {
+        root.user_active();
     }
     // The keyboard opens a moment after the field is tapped.
     changed covered => {
@@ -139,6 +169,10 @@ export component AppWindow inherits Window {
     }
     changed active_tab => {
         scroll.viewport-y = 0;
+        root.user_active();
+        if (root.active_tab == 2) {
+            root.journal_shown();
+        }
     }
     changed journal_section => {
         scroll.viewport-y = 0;
@@ -229,6 +263,25 @@ export component AppWindow inherits Window {
                     items_label: root.journal_items_label;
                     has_more: root.journal_has_more;
                     query <=> root.journal_query;
+                    lock: root.journal_lock;
+                    unlock_status: root.unlock_status;
+                    unlocking: root.unlocking;
+                    offer_fingerprint: root.offer_fingerprint;
+                    unlock(passcode) => {
+                        root.journal_unlock(passcode);
+                    }
+                    use_fingerprint => {
+                        root.journal_fingerprint_asked();
+                    }
+                    turn_on_fingerprint => {
+                        root.fingerprint_toggled(true);
+                    }
+                    lock_now => {
+                        root.journal_lock_now();
+                    }
+                    erase => {
+                        root.journal_erase();
+                    }
                     day_shift(days) => {
                         root.journal_day_shift(days);
                     }
@@ -317,6 +370,21 @@ export component AppWindow inherits Window {
                     accent_index: root.accent_index;
                     graph_weeks: root.graph_weeks;
                     week_start_sunday: root.week_start_sunday;
+                    journal_lock: root.journal_lock;
+                    lock_step <=> root.lock_step;
+                    lock_status <=> root.lock_status;
+                    lock_turn_on(passcode, repeated) => {
+                        root.lock_turn_on(passcode, repeated);
+                    }
+                    lock_change(current, passcode, repeated) => {
+                        root.lock_change(current, passcode, repeated);
+                    }
+                    lock_turn_off(current) => {
+                        root.lock_turn_off(current);
+                    }
+                    fingerprint_toggled(on) => {
+                        root.fingerprint_toggled(on);
+                    }
                     data_step <=> root.data_step;
                     backup_status <=> root.backup_status;
                     restore_prompt: root.restore_prompt;
@@ -380,5 +448,8 @@ export component AppWindow inherits Window {
 
     if root.data_step == DataStep.busy : BusyOverlay {
         label: root.backup_status;
+    }
+    if root.journal_busy != "" : BusyOverlay {
+        label: root.journal_busy;
     }
 }

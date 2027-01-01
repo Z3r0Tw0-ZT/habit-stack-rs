@@ -3,7 +3,7 @@
 //! The steps are `DataStep` in the markup. Turning a password into a key takes
 //! about a second, so all file work happens on another thread.
 
-use super::{background, journal, plural, push_state, AppWindow, DataStep};
+use super::{background, fingerprint, journal, lock, plural, push_state, AppWindow, DataStep};
 use crate::backup::{self, Backup};
 use crate::storage::Storage;
 use crate::view_model::AppState;
@@ -52,12 +52,17 @@ fn restore_prompt(backup: &Backup) -> String {
         plural(backup.entries.len() as u32, "check-in"),
     ];
     let kept = match &backup.journal {
-        Some(entries) => {
-            held.push(match entries.len() {
+        Some(journal) => {
+            held.push(match journal.days.len() {
                 1 => "1 journal entry".to_string(),
                 n => format!("{n} journal entries"),
             });
-            "Everything now in the app will be erased."
+            if journal.lock.is_some() {
+                "Everything now in the app will be erased. To open the journal you will \
+                 need the passcode it had when the backup was made."
+            } else {
+                "Everything now in the app will be erased."
+            }
         }
         None => {
             "Your current habits and settings will be erased. This older backup has no \
@@ -102,7 +107,7 @@ fn wire_backup(app: &AppWindow, shared: &Rc<RefCell<AppState>>) {
             };
 
             // Includes whatever was typed in the last second.
-            app.invoke_app_paused();
+            journal::save(&app, &mut shared.borrow_mut());
             show(&app, DataStep::Busy, "Encrypting your backup…");
             let weak = weak.clone();
             background::run(
@@ -227,10 +232,14 @@ fn wire_restore(app: &AppWindow, shared: &Rc<RefCell<AppState>>) {
                 return show(&app, DataStep::Idle, "");
             }
 
-            // Otherwise the autosave could write into the restored journal.
-            app.invoke_app_paused();
+            let db = {
+                let mut state = shared.borrow_mut();
+                journal::save(&app, &mut state);
+                // Otherwise the autosave could write into the restored one.
+                state.journal.freeze();
+                state.storage.path().to_path_buf()
+            };
             show(&app, DataStep::Busy, "Restoring…");
-            let db = shared.borrow().storage.path().to_path_buf();
             let weak = weak.clone();
             let shared = shared.clone();
             background::run(
@@ -240,10 +249,17 @@ fn wire_restore(app: &AppWindow, shared: &Rc<RefCell<AppState>>) {
                     let mut state = shared.borrow_mut();
                     let status = match restored.and_then(|()| state.reload()) {
                         Ok(()) => "Backup restored".to_string(),
-                        Err(e) => format!("Restore failed: {e}"),
+                        Err(e) => {
+                            let _ = state.reload_journal(None);
+                            format!("Restore failed: {e}")
+                        }
                     };
+                    // What the phone sealed went with the journal it was for.
+                    if matches!(state.storage.journal_fingerprint(), Ok(None)) {
+                        fingerprint::forget();
+                    }
                     push_state(&app, &state);
-                    journal::push_all(&app, &state);
+                    lock::push_all(&app, &state);
                     show(&app, DataStep::Idle, status);
                 },
             );
