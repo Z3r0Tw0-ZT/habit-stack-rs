@@ -433,6 +433,7 @@ export component AppWindow inherits Window {
                     }
                     journal_lock: root.journal_lock;
                     lock_step <=> root.lock_step;
+                    lock_busy: root.journal_busy != "";
                     lock_status <=> root.lock_status;
                     lock_turn_on(passcode, repeated) => {
                         root.lock_turn_on(passcode, repeated);

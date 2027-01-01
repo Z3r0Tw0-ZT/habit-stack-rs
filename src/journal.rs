@@ -469,7 +469,7 @@ fn snippet(text: &str, at: usize) -> String {
     const LEAD: usize = 24;
     const LENGTH: usize = 120;
 
-    let start = if at > LEAD { at - LEAD } else { 0 };
+    let start = at.saturating_sub(LEAD);
     let mut rest = text.chars().skip(start);
     let words: String = rest.by_ref().take(LENGTH).collect();
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");

@@ -147,6 +147,8 @@ export component LockSettings inherits Card {
     in property <LockView> lock;
     in-out property <LockStep> step;
     in-out property <string> status;
+    /// While a passcode is being tried.
+    in property <bool> busy;
 
     callback turn_on(passcode: string, repeated: string);
     callback change(current: string, passcode: string, repeated: string);
@@ -234,6 +236,13 @@ export component LockSettings inherits Card {
 
         if root.step == LockStep.change : VerticalLayout {
             spacing: Theme.sp_2;
+            property <bool> checking: root.busy;
+            changed checking => {
+                if (!self.checking) {
+                    change_current.text = "";
+                    change_current.focus();
+                }
+            }
             change_current := TextField {
                 autofocus: true;
                 placeholder: "Current passcode";
@@ -280,6 +289,14 @@ export component LockSettings inherits Card {
 
         if root.step == LockStep.turn-off : VerticalLayout {
             spacing: Theme.sp_2;
+            property <bool> checking: root.busy;
+            changed checking => {
+                // Still here, so it was wrong.
+                if (!self.checking) {
+                    off_current.text = "";
+                    off_current.focus();
+                }
+            }
             off_current := TextField {
                 autofocus: true;
                 placeholder: "Current passcode";

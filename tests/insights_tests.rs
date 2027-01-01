@@ -62,7 +62,7 @@ fn a_habit_is_compared_once_both_sides_have_five_days() {
     // Happy on even days, and on those the habit was done.
     let moods = moods((1..=11).map(|d| (d, if d % 2 == 0 { 5 } else { 2 })));
     let entries = done(&habit, [2, 4, 6, 8, 10]);
-    let found = insights::by_habit(&moods, &[habit.clone()], &entries, today());
+    let found = insights::by_habit(&moods, std::slice::from_ref(&habit), &entries, today());
     assert_eq!(found.len(), 1);
     assert_eq!((found[0].done.mood, found[0].done.days), (5.0, 5));
     assert_eq!((found[0].not_done.mood, found[0].not_done.days), (2.0, 6));

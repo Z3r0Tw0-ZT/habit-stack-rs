@@ -502,6 +502,7 @@ export component SettingsPage inherits VerticalLayout {
     in property <bool> pet_shown;
     in property <LockView> journal_lock;
     in-out property <LockStep> lock_step;
+    in property <bool> lock_busy;
     in-out property <string> lock_status;
     in-out property <DataStep> data_step;
     in-out property <string> backup_status;
@@ -633,6 +634,7 @@ export component SettingsPage inherits VerticalLayout {
         accent: root.accent;
         lock: root.journal_lock;
         step <=> root.lock_step;
+        busy: root.lock_busy;
         status <=> root.lock_status;
         turn_on(passcode, repeated) => {
             root.lock_turn_on(passcode, repeated);
