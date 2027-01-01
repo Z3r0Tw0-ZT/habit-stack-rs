@@ -37,11 +37,8 @@ public final class Reminders {
     /** Epoch millis of the next reminder, or 0 when nothing is scheduled. */
     private static native long nativeNextAlarmMillis(String filesDir);
 
-    /** The whole backup file as text, or null when the data cannot be read. */
-    static native String nativeBackupJson(String filesDir);
-
-    /** Hands the text of a picked backup file to the UI. */
-    static native void nativeRestoreFileLoaded(String text);
+    /** Hands the UI its own copy of a picked backup file. */
+    static native void nativeRestoreFilePicked(String path);
 
     /** Hands window insets, in logical pixels, to the Slint layout. */
     static native void nativeSetInsets(float top, float bottom);

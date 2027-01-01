@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { HabitGraph, HabitItem, HabitStats, ReminderView } from "types.slint";
+import { DataStep, HabitGraph, HabitItem, HabitStats, ReminderView } from "types.slint";
 import {
     Card, SectionLabel, StatBlock, Dot, HabitMark, HabitRow,
     SwatchGrid, EmojiGrid, TextField, GhostButton, Segmented, SettingRow,
@@ -484,15 +484,17 @@ export component SettingsPage inherits VerticalLayout {
     in property <int> accent_index;
     in property <int> graph_weeks;
     in property <bool> week_start_sunday;
-    in property <string> backup_status;
+    in-out property <DataStep> data_step;
+    in-out property <string> backup_status;
     in property <string> restore_prompt;
 
     callback theme_mode_picked(index: int);
     callback accent_picked(index: int);
     callback graph_weeks_picked(weeks: int);
     callback week_start_picked(sunday: bool);
-    callback backup_requested();
+    callback backup_requested(password: string, repeated: string);
     callback restore_requested();
+    callback restore_password_entered(password: string);
     callback restore_answered(confirmed: bool);
 
     spacing: Theme.sp_4;
@@ -584,8 +586,8 @@ export component SettingsPage inherits VerticalLayout {
 
             SettingRow {
                 label: "Backup";
-                hint: "Saves your habits, history, reminders and settings to a file.";
-                if root.restore_prompt == "" : HorizontalLayout {
+                hint: "Saves everything in the app to one file, encrypted with a password you choose.";
+                if root.data_step == DataStep.idle : HorizontalLayout {
                     spacing: Theme.sp_2;
                     GhostButton {
                         label: "Restore";
@@ -598,14 +600,94 @@ export component SettingsPage inherits VerticalLayout {
                         label: "Back up now";
                         tint: root.accent;
                         clicked => {
-                            root.backup_requested();
+                            root.backup_status = "";
+                            root.data_step = DataStep.new-backup;
+                        }
+                    }
+                }
+            }
+
+            // The fields live inside the `if`, so what was typed is gone as
+            // soon as the step is over.
+            if root.data_step == DataStep.new-backup : VerticalLayout {
+                spacing: Theme.sp_2;
+
+                new_password := TextField {
+                    autofocus: true;
+                    placeholder: "Password, 8 characters or more";
+                    secret: true;
+                    accepted => {
+                        repeat_password.focus();
+                    }
+                }
+                repeat_password := TextField {
+                    placeholder: "Same password again";
+                    secret: true;
+                    accepted => {
+                        root.backup_requested(new_password.text, repeat_password.text);
+                    }
+                }
+
+                Text {
+                    text: "There is no way to open the backup without this password, so keep it somewhere safe.";
+                    font-size: Theme.fs_caption;
+                    color: Theme.text_muted;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.sp_2;
+                    GhostButton {
+                        label: "Cancel";
+                        tint: Theme.text_faint;
+                        clicked => {
+                            root.backup_status = "";
+                            root.data_step = DataStep.idle;
+                        }
+                    }
+                    GhostButton {
+                        label: "Save backup";
+                        tint: root.accent;
+                        clicked => {
+                            root.backup_requested(new_password.text, repeat_password.text);
+                        }
+                    }
+                }
+            }
+
+            if root.data_step == DataStep.password : VerticalLayout {
+                spacing: Theme.sp_2;
+
+                open_password := TextField {
+                    autofocus: true;
+                    placeholder: "Password of this backup";
+                    secret: true;
+                    accepted => {
+                        root.restore_password_entered(open_password.text);
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.sp_2;
+                    GhostButton {
+                        label: "Cancel";
+                        tint: Theme.text_faint;
+                        clicked => {
+                            root.restore_answered(false);
+                        }
+                    }
+                    GhostButton {
+                        label: "Open backup";
+                        tint: root.accent;
+                        clicked => {
+                            root.restore_password_entered(open_password.text);
                         }
                     }
                 }
             }
 
             // Restoring erases the current data, so it takes a second tap.
-            if root.restore_prompt != "" : VerticalLayout {
+            if root.data_step == DataStep.confirm : VerticalLayout {
                 spacing: Theme.sp_2;
 
                 Text {

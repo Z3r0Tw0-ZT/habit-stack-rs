@@ -1,23 +1,51 @@
-//! Writes everything the app stores to a single JSON file the user can keep,
-//! and reads such a file back.
+//! Writes everything the app stores to a single file the user can keep, and
+//! reads such a file back.
+//!
+//! A backup is a `tar` archive holding `data.json`, encrypted with the user's
+//! password in the `age` format. Both are open standards, so the file can be
+//! opened without this app: `age -d <backup> | tar x`.
+//!
+//! Version 1 backups were the bare JSON, unencrypted. They can still be
+//! restored but are no longer written.
 
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
 use crate::storage::Storage;
+use age::secrecy::SecretString;
+use age::{DecryptError, Decryptor, Encryptor};
 use anyhow::{anyhow, bail, Context};
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use serde_json::{json, Value};
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// Raise this when the layout of the file changes, so a reader can tell which
-/// layout it was given.
-const FORMAT_VERSION: u64 = 1;
+/// Raise this when the layout of `data.json` changes, so a reader can tell
+/// which layout it was given.
+const FORMAT_VERSION: u64 = 2;
+
+pub const MIN_PASSWORD_CHARS: usize = 8;
+
+/// scrypt cost, as a power of two: 17 needs 128 MB and about a second on a
+/// phone. Fixed rather than tuned to this device, so a backup made on a fast
+/// computer still opens on a slow phone.
+const WORK_FACTOR: u8 = 17;
+
+/// A crafted file could ask for far more memory than the device has.
+const MAX_WORK_FACTOR: u8 = 18;
+
+/// What every encrypted backup starts with.
+const ENCRYPTED_MAGIC: &[u8] = b"age-encryption.org/";
+
+const DATA_FILE: &str = "data.json";
 
 /// Far above any real backup; stops a wrongly picked video filling memory.
-#[cfg(not(target_os = "android"))]
-const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_DATA_BYTES: u64 = 50 * 1024 * 1024;
 
-/// A backup file that has been read and fully checked.
+const NOT_A_BACKUP: &str = "this is not a Habit Stack backup";
+const DAMAGED: &str = "the file is damaged or incomplete";
+
+/// The contents of `data.json`, read and fully checked.
 #[derive(Debug, Clone)]
 pub struct Backup {
     pub created_at: NaiveDateTime,
@@ -89,16 +117,81 @@ pub fn to_json(storage: &Storage, now: NaiveDateTime) -> anyhow::Result<String> 
 
 /// The time is part of the name so a new backup never replaces an older one.
 pub fn file_name(now: NaiveDateTime) -> String {
-    format!("habit-stack-backup-{}.json", now.format("%Y-%m-%d-%H%M%S"))
+    format!("habit-stack-backup-{}.tar.age", now.format("%Y-%m-%d-%H%M%S"))
 }
 
-/// Writes a backup into `dir` and returns the file's path.
-pub fn save_to(storage: &Storage, dir: &Path, now: NaiveDateTime) -> anyhow::Result<PathBuf> {
-    let json = to_json(storage, now)?;
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(file_name(now));
-    std::fs::write(&path, json)?;
-    Ok(path)
+/// Checks a new password before it is used. The text is ready to show.
+pub fn check_password(password: &str, repeated: &str) -> anyhow::Result<SecretString> {
+    if password.chars().count() < MIN_PASSWORD_CHARS {
+        bail!("Use at least {MIN_PASSWORD_CHARS} characters.");
+    }
+    if password != repeated {
+        bail!("The two passwords are different.");
+    }
+    Ok(SecretString::from(password.to_string()))
+}
+
+/// Writes an encrypted backup to `path`. Nothing is left there on failure.
+pub fn write_encrypted(
+    storage: &Storage,
+    path: &Path,
+    password: SecretString,
+    now: NaiveDateTime,
+) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".part");
+    let partial = PathBuf::from(partial);
+
+    let written = write_archive(storage, &partial, password, now)
+        .and_then(|()| Ok(std::fs::rename(&partial, path)?));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
+}
+
+fn write_archive(
+    storage: &Storage,
+    path: &Path,
+    password: SecretString,
+    now: NaiveDateTime,
+) -> anyhow::Result<()> {
+    let mut recipient = age::scrypt::Recipient::new(password);
+    recipient.set_work_factor(WORK_FACTOR);
+    let encryptor = Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))?;
+    let output = encryptor.wrap_output(BufWriter::new(File::create(path)?))?;
+    let mut archive = tar::Builder::new(output);
+
+    // One consistent view, even if a reminder fires in the meantime.
+    storage.in_transaction(|| {
+        let json = to_json(storage, now)?;
+        append(&mut archive, DATA_FILE, json.as_bytes(), now)
+    })?;
+
+    // `finish` marks the end of the encrypted data; without it the file would
+    // read as cut off.
+    let file = archive.into_inner()?.finish()?;
+    file.into_inner()
+        .map_err(|e| e.into_error())?
+        .sync_all()?;
+    Ok(())
+}
+
+fn append(
+    archive: &mut tar::Builder<impl Write>,
+    name: &str,
+    contents: &[u8],
+    now: NaiveDateTime,
+) -> anyhow::Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(contents.len() as u64);
+    header.set_mode(0o600);
+    header.set_mtime(now.and_utc().timestamp().max(0) as u64);
+    archive.append_data(&mut header, name, contents)?;
+    Ok(())
 }
 
 /// The user's Downloads folder, or their home folder when there is none.
@@ -112,23 +205,106 @@ pub fn default_dir() -> anyhow::Result<PathBuf> {
         .to_path_buf())
 }
 
-/// Reads the text of a file the user picked.
-#[cfg(not(target_os = "android"))]
-pub fn read_file(path: &Path) -> anyhow::Result<String> {
-    if std::fs::metadata(path)?.len() > MAX_FILE_BYTES {
+/// Whether the file needs a password. Says nothing about whether it is valid.
+pub fn is_encrypted(path: &Path) -> anyhow::Result<bool> {
+    let mut start = Vec::new();
+    File::open(path)
+        .and_then(|file| {
+            file.take(ENCRYPTED_MAGIC.len() as u64)
+                .read_to_end(&mut start)
+        })
+        .context("could not read the file")?;
+    Ok(start == ENCRYPTED_MAGIC)
+}
+
+/// Reads and checks `data.json`, to tell the user what the backup holds.
+/// `password` is ignored for an unencrypted version 1 file.
+pub fn read(path: &Path, password: &SecretString) -> anyhow::Result<Backup> {
+    if !is_encrypted(path)? {
+        return read_plain(path);
+    }
+    let mut archive = open_archive(path, password)?;
+    let mut items = archive.entries().context(DAMAGED)?;
+    read_data_item(&mut items)
+}
+
+/// Replaces everything stored with the contents of the file. The file is read
+/// to its end before anything becomes permanent, so a damaged or cut-off one
+/// leaves the current data as it was.
+pub fn restore(storage: &Storage, path: &Path, password: &SecretString) -> anyhow::Result<()> {
+    if !is_encrypted(path)? {
+        return storage.replace_all(&read_plain(path)?);
+    }
+    let mut archive = open_archive(path, password)?;
+    storage.in_transaction(|| {
+        {
+            let mut items = archive.entries().context(DAMAGED)?;
+            storage.replace_all(&read_data_item(&mut items)?)?;
+            if items.next().is_some() {
+                bail!(DAMAGED);
+            }
+        }
+        // The archive ends before the encrypted data does, and only reaching
+        // the very end proves that nothing was cut off.
+        std::io::copy(&mut archive.into_inner(), &mut std::io::sink()).context(DAMAGED)?;
+        Ok(())
+    })
+}
+
+fn open_archive(path: &Path, password: &SecretString) -> anyhow::Result<tar::Archive<impl Read>> {
+    let file = BufReader::new(File::open(path).context("could not read the file")?);
+    let mut identity = age::scrypt::Identity::new(password.clone());
+    identity.set_max_work_factor(MAX_WORK_FACTOR);
+    let reader = Decryptor::new_buffered(file)
+        .and_then(|d| d.decrypt(std::iter::once(&identity as &dyn age::Identity)))
+        .map_err(|e| match e {
+            DecryptError::DecryptionFailed
+            | DecryptError::KeyDecryptionFailed
+            | DecryptError::NoMatchingKeys => anyhow!("wrong password"),
+            DecryptError::ExcessiveWork { .. } => anyhow!(NOT_A_BACKUP),
+            _ => anyhow!(DAMAGED),
+        })?;
+    Ok(tar::Archive::new(reader))
+}
+
+/// Takes the next item, which has to be `data.json`.
+fn read_data_item<R: Read>(items: &mut tar::Entries<R>) -> anyhow::Result<Backup> {
+    let item = items
+        .next()
+        .ok_or_else(|| anyhow!(NOT_A_BACKUP))?
+        .context(DAMAGED)?;
+    if item.path().context(DAMAGED)?.as_os_str() != DATA_FILE {
+        bail!(NOT_A_BACKUP);
+    }
+    let text = read_limited(item, MAX_DATA_BYTES)?;
+    parse(std::str::from_utf8(&text).map_err(|_| anyhow!(DAMAGED))?)
+}
+
+fn read_limited(source: impl Read, limit: u64) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .context(DAMAGED)?;
+    if bytes.len() as u64 > limit {
         bail!("the file is too large to be a backup");
     }
-    std::fs::read_to_string(path).context("could not read the file")
+    Ok(bytes)
+}
+
+fn read_plain(path: &Path) -> anyhow::Result<Backup> {
+    let file = File::open(path).context("could not read the file")?;
+    let text = read_limited(file, MAX_DATA_BYTES)?;
+    parse(std::str::from_utf8(&text).map_err(|_| anyhow!(NOT_A_BACKUP))?)
 }
 
 /// Checks every value before anything is stored. A bad row in the database
 /// would stop the app from starting, so one bad value rejects the whole file.
 pub fn parse(text: &str) -> anyhow::Result<Backup> {
-    let root: Value =
-        serde_json::from_str(text).map_err(|_| anyhow!("this is not a Habit Stack backup"))?;
+    let root: Value = serde_json::from_str(text).map_err(|_| anyhow!(NOT_A_BACKUP))?;
     let version = root["format_version"]
         .as_u64()
-        .ok_or_else(|| anyhow!("this is not a Habit Stack backup"))?;
+        .ok_or_else(|| anyhow!(NOT_A_BACKUP))?;
     if version > FORMAT_VERSION {
         bail!("this backup was made by a newer version of the app");
     }

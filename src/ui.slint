@@ -1,11 +1,11 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "ui/theme.slint";
-import { GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, ReminderView } from "ui/types.slint";
+import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, ReminderView } from "ui/types.slint";
 import { TabBar } from "ui/components.slint";
 import { TodayPage, GraphPage, HabitsPage, SettingsPage } from "ui/pages.slint";
 
 // Re-exported so slint-build generates the matching Rust types.
-export { GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, ReminderView, Theme }
+export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, ReminderView, Theme }
 
 export component AppWindow inherits Window {
     title: "Habit Stack";
@@ -34,9 +34,10 @@ export component AppWindow inherits Window {
     in property <int> accent_index;
     in property <int> graph_weeks;
     in property <bool> week_start_sunday;
-    /// Result of the last backup or restore; empty until there is one.
-    in property <string> backup_status;
-    /// The question to confirm before restoring; empty when none is pending.
+    in-out property <DataStep> data_step;
+    /// Progress or result of the last backup or restore.
+    in-out property <string> backup_status;
+    /// What restoring would replace, shown at the `confirm` step.
     in property <string> restore_prompt;
 
     in-out property <string> new_habit_name;
@@ -64,10 +65,11 @@ export component AppWindow inherits Window {
     callback accent_picked(index: int);
     callback graph_weeks_picked(weeks: int);
     callback week_start_picked(sunday: bool);
-    callback backup_requested();
+    callback backup_requested(password: string, repeated: string);
     callback restore_requested();
-    /// Called from Rust with the text of the file the user picked.
-    callback restore_file_loaded(text: string);
+    /// Called from Rust with the path of the file the user picked.
+    callback restore_file_picked(path: string);
+    callback restore_password_entered(password: string);
     callback restore_answered(confirmed: bool);
 
     VerticalLayout {
@@ -178,7 +180,8 @@ export component AppWindow inherits Window {
                     accent_index: root.accent_index;
                     graph_weeks: root.graph_weeks;
                     week_start_sunday: root.week_start_sunday;
-                    backup_status: root.backup_status;
+                    data_step <=> root.data_step;
+                    backup_status <=> root.backup_status;
                     restore_prompt: root.restore_prompt;
                     theme_mode_picked(index) => {
                         root.theme_mode_picked(index);
@@ -192,11 +195,14 @@ export component AppWindow inherits Window {
                     week_start_picked(sunday) => {
                         root.week_start_picked(sunday);
                     }
-                    backup_requested => {
-                        root.backup_requested();
+                    backup_requested(password, repeated) => {
+                        root.backup_requested(password, repeated);
                     }
                     restore_requested => {
                         root.restore_requested();
+                    }
+                    restore_password_entered(password) => {
+                        root.restore_password_entered(password);
                     }
                     restore_answered(confirmed) => {
                         root.restore_answered(confirmed);

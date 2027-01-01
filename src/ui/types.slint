@@ -74,3 +74,15 @@ export struct HabitStats {
     done: string,
     range_label: string,
 }
+
+// Where Settings → Data is in making or restoring a backup.
+export enum DataStep {
+    idle,
+    // Choosing the password for a new backup.
+    new-backup,
+    // Entering the password of a picked one.
+    password,
+    // Agreeing to replace the current data.
+    confirm,
+    busy,
+}

@@ -1,6 +1,5 @@
 //! Slint wiring: builds the UI models from `AppState` and owns the callbacks.
 
-use crate::backup::Backup;
 use crate::model::{Reminder, ScheduleKind};
 use crate::view_model::{
     habit_color, hex_of, AppState, ReminderTarget, ThemeMode, WeekStart, EMOJI_PALETTE,
@@ -19,6 +18,9 @@ use std::time::Duration;
 const TICK: Duration = Duration::from_secs(30);
 
 slint::include_modules!();
+
+mod background;
+mod backup;
 
 fn color_of(rgb: (u8, u8, u8)) -> Color {
     Color::from_rgb_u8(rgb.0, rgb.1, rgb.2)
@@ -297,38 +299,6 @@ fn push_state(app: &AppWindow, state: &AppState) {
     ))));
 }
 
-#[cfg(not(target_os = "android"))]
-fn save_backup(state: &AppState) -> anyhow::Result<std::path::PathBuf> {
-    let dir = crate::backup::default_dir()?;
-    crate::backup::save_to(&state.storage, &dir, Local::now().naive_local())
-}
-
-/// Shows the "open file" window without blocking the app, then hands the
-/// file's text to `restore_file_loaded`.
-#[cfg(not(target_os = "android"))]
-async fn pick_restore_file(weak: slint::Weak<AppWindow>) {
-    let mut dialog = rfd::AsyncFileDialog::new().add_filter("Habit Stack backup", &["json"]);
-    if let Ok(dir) = crate::backup::default_dir() {
-        dialog = dialog.set_directory(dir);
-    }
-    let Some(file) = dialog.pick_file().await else { return };
-    let Some(app) = weak.upgrade() else { return };
-    match crate::backup::read_file(file.path()) {
-        Ok(text) => app.invoke_restore_file_loaded(text.into()),
-        Err(e) => app.set_backup_status(format!("Restore failed: {e}").into()),
-    }
-}
-
-fn restore_prompt(backup: &Backup) -> String {
-    format!(
-        "Replace everything in the app with the backup from {}? It has {} and {}. \
-         Your current data will be erased. This can't be undone.",
-        backup.created_at.format("%-d %b %Y, %H:%M"),
-        plural(backup.habits.len() as u32, "habit"),
-        plural(backup.entries.len() as u32, "check-in"),
-    )
-}
-
 /// Resets the whole add form, not just the name: the next habit should not
 /// silently inherit the last one's colour, emoji, or reminder.
 fn reset_add_form(app: &AppWindow, state: &mut AppState) {
@@ -483,87 +453,7 @@ pub fn run() {
         });
     });
 
-    app.on_backup_requested({
-        let weak = weak.clone();
-        #[cfg(not(target_os = "android"))]
-        let shared = shared.clone();
-        move || {
-            let Some(app) = weak.upgrade() else { return };
-            #[cfg(not(target_os = "android"))]
-            let status = match save_backup(&shared.borrow()) {
-                Ok(path) => format!("Saved to {}", path.display()),
-                Err(e) => format!("Backup failed: {e}"),
-            };
-            // The activity asks where to save, writes the file, and reports
-            // the result itself.
-            #[cfg(target_os = "android")]
-            let status = match crate::android_jni::open_backup_picker(&crate::backup::file_name(
-                Local::now().naive_local(),
-            )) {
-                Ok(()) => String::new(),
-                Err(e) => format!("Backup failed: {e}"),
-            };
-            app.set_backup_status(status.into());
-        }
-    });
-
-    app.on_restore_requested({
-        let weak = weak.clone();
-        move || {
-            let Some(app) = weak.upgrade() else { return };
-            app.set_backup_status("".into());
-            // The activity reads the file and sends its text to
-            // `restore_file_loaded`.
-            #[cfg(target_os = "android")]
-            if let Err(e) = crate::android_jni::open_restore_picker() {
-                app.set_backup_status(format!("Restore failed: {e}").into());
-            }
-            #[cfg(not(target_os = "android"))]
-            if let Err(e) = slint::spawn_local(pick_restore_file(weak.clone())) {
-                app.set_backup_status(format!("Restore failed: {e}").into());
-            }
-        }
-    });
-
-    // A checked backup waiting for the user to confirm.
-    let pending = Rc::new(RefCell::new(None::<Backup>));
-
-    app.on_restore_file_loaded({
-        let weak = weak.clone();
-        let pending = pending.clone();
-        move |text| {
-            let Some(app) = weak.upgrade() else { return };
-            match crate::backup::parse(&text) {
-                Ok(backup) => {
-                    app.set_restore_prompt(restore_prompt(&backup).into());
-                    app.set_backup_status("".into());
-                    *pending.borrow_mut() = Some(backup);
-                }
-                Err(e) => app.set_backup_status(format!("Restore failed: {e}").into()),
-            }
-        }
-    });
-
-    app.on_restore_answered({
-        let weak = weak.clone();
-        let shared = shared.clone();
-        move |confirmed| {
-            let Some(app) = weak.upgrade() else { return };
-            app.set_restore_prompt("".into());
-            let Some(backup) = pending.borrow_mut().take() else { return };
-            if !confirmed {
-                return;
-            }
-            let mut state = shared.borrow_mut();
-            let status = match state.restore(&backup) {
-                Ok(()) => "Backup restored".to_string(),
-                Err(e) => format!("Restore failed: {e}"),
-            };
-            state.recompute_due(Local::now().naive_local());
-            push_state(&app, &state);
-            app.set_backup_status(status.into());
-        }
-    });
+    backup::wire(&app, &shared);
 
     // Clearing the fields is a UI concern, so these sit outside the macro.
     app.on_add_habit_requested({

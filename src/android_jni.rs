@@ -44,8 +44,19 @@ fn with_activity(
     Ok(result?)
 }
 
+/// Where a finished backup waits while the user picks a place for it. The
+/// activity knows it by the same name, which has to survive Android closing and
+/// reopening the app behind the file screen. It is encrypted before it gets
+/// here, so a forgotten one gives nothing away.
+pub fn backup_temp_file() -> anyhow::Result<PathBuf> {
+    APP.get()
+        .and_then(|app| app.internal_data_path())
+        .map(|dir| dir.join("backup.tmp"))
+        .ok_or_else(|| anyhow::anyhow!("the app is not ready"))
+}
+
 /// Asks the activity to show the system's "save as" screen. The activity then
-/// fetches the contents through `nativeBackupJson` and writes the file.
+/// moves `backup_temp_file` to the chosen place.
 pub fn open_backup_picker(file_name: &str) -> anyhow::Result<()> {
     with_activity(|env, activity| {
         let name = env.new_string(file_name)?;
@@ -60,7 +71,7 @@ pub fn open_backup_picker(file_name: &str) -> anyhow::Result<()> {
 }
 
 /// Asks the activity to show the system's "open file" screen. The activity
-/// then passes the file's text to `nativeRestoreFileLoaded`.
+/// then passes a copy of the file to `nativeRestoreFilePicked`.
 pub fn open_restore_picker() -> anyhow::Result<()> {
     with_activity(|env, activity| {
         env.call_method(activity, "openRestorePicker", "()V", &[])?;
@@ -106,35 +117,19 @@ pub extern "system" fn Java_dev_habitstack_Reminders_nativeDueNow<'local>(
         .unwrap_or(std::ptr::null_mut())
 }
 
-/// The whole backup file as text, or null when the data cannot be read.
+/// Hands the UI a copy of a picked backup file, which it checks before asking
+/// the user to confirm. The UI deletes the copy when it is done with it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_habitstack_Reminders_nativeBackupJson<'local>(
+pub extern "system" fn Java_dev_habitstack_Reminders_nativeRestoreFilePicked<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
-    files_dir: JString<'local>,
-) -> jstring {
-    (|| {
-        let path = db_path(&mut env, &files_dir)?;
-        let storage = Storage::new(&path).ok()?;
-        let json = crate::backup::to_json(&storage, Local::now().naive_local()).ok()?;
-        env.new_string(json).ok().map(|s| s.into_raw())
-    })()
-    .unwrap_or(std::ptr::null_mut())
-}
-
-/// Hands the text of a picked backup file to the UI, which checks it and asks
-/// the user to confirm.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_habitstack_Reminders_nativeRestoreFileLoaded<'local>(
-    mut env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    text: JString<'local>,
+    path: JString<'local>,
 ) {
-    let Ok(text) = env.get_string(&text) else { return };
-    let text: String = text.into();
+    let Ok(path) = env.get_string(&path) else { return };
+    let path: String = path.into();
     if let Some(weak) = crate::app::WINDOW.get() {
         let _ = weak.upgrade_in_event_loop(move |app| {
-            app.invoke_restore_file_loaded(text.into());
+            app.invoke_restore_file_picked(path.into());
         });
     }
 }

@@ -19,6 +19,7 @@ pub fn set_android_data_dir(dir: PathBuf) {
 
 pub struct Storage {
     conn: Connection,
+    path: PathBuf,
 }
 
 impl Storage {
@@ -52,9 +53,33 @@ impl Storage {
 
     pub fn new(path: &Path) -> anyhow::Result<Self> {
         let conn = Connection::open(path)?;
-        let storage = Self { conn };
+        let storage = Self {
+            conn,
+            path: path.to_path_buf(),
+        };
         storage.init_schema()?;
         Ok(storage)
+    }
+
+    /// Where the database is, so a worker thread can open its own connection.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Runs `work` as one transaction: if it fails, nothing it did is kept.
+    /// Inside another call it simply joins the outer transaction.
+    pub fn in_transaction<T>(
+        &self,
+        work: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        if !self.conn.is_autocommit() {
+            return work();
+        }
+        // Rolls back when dropped without a commit.
+        let tx = self.conn.unchecked_transaction()?;
+        let result = work()?;
+        tx.commit()?;
+        Ok(result)
     }
 
     fn init_schema(&self) -> anyhow::Result<()> {
@@ -385,24 +410,24 @@ impl Storage {
     /// Swaps everything stored for the contents of `backup`. Runs as one
     /// transaction: if any step fails, the current data is left as it was.
     pub fn replace_all(&self, backup: &Backup) -> anyhow::Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        // Entries and reminders go with their habits through the cascade.
-        self.conn
-            .execute_batch("DELETE FROM habits; DELETE FROM app_settings;")?;
-        for habit in &backup.habits {
-            self.create_habit(habit)?;
-        }
-        for entry in &backup.entries {
-            self.insert_entry(entry)?;
-        }
-        for reminder in &backup.reminders {
-            self.upsert_reminder(reminder)?;
-        }
-        for (key, value) in &backup.settings {
-            self.set_setting(key, value)?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.in_transaction(|| {
+            // Entries and reminders go with their habits through the cascade.
+            self.conn
+                .execute_batch("DELETE FROM habits; DELETE FROM app_settings;")?;
+            for habit in &backup.habits {
+                self.create_habit(habit)?;
+            }
+            for entry in &backup.entries {
+                self.insert_entry(entry)?;
+            }
+            for reminder in &backup.reminders {
+                self.upsert_reminder(reminder)?;
+            }
+            for (key, value) in &backup.settings {
+                self.set_setting(key, value)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn list_settings(&self) -> anyhow::Result<Vec<(String, String)>> {

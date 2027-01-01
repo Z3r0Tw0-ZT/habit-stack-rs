@@ -1,6 +1,5 @@
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
 use crate::reminders::{self, DueReminder};
-use crate::backup::Backup;
 use crate::storage::Storage;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Weekday};
 use std::collections::{HashMap, HashSet};
@@ -292,11 +291,13 @@ impl AppState {
             today,
             window: Self::range_for_weeks_ending(today, GRAPH_WEEKS),
         };
-        state.initial_load()?;
+        state.reload()?;
         Ok(state)
     }
 
-    fn initial_load(&mut self) -> anyhow::Result<()> {
+    /// Loads everything from storage: at startup, and again after a restore has
+    /// replaced it all.
+    pub fn reload(&mut self) -> anyhow::Result<()> {
         self.habits = self.storage.list_habits(false)?;
         if self.habits.is_empty() {
             // Create a default habit so the graph is immediately useful.
@@ -307,12 +308,6 @@ impl AppState {
         self.load_settings()?;
         self.refresh()?;
         Ok(())
-    }
-
-    /// Replaces all stored data with `backup` and reloads from it.
-    pub fn restore(&mut self, backup: &Backup) -> anyhow::Result<()> {
-        self.storage.replace_all(backup)?;
-        self.initial_load()
     }
 
     fn load_settings(&mut self) -> anyhow::Result<()> {

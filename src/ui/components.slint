@@ -127,7 +127,12 @@ export component CheckButton inherits Rectangle {
 export component TextField inherits Rectangle {
     in property <string> placeholder;
     in-out property <string> text <=> input.text;
+    /// Hides what is typed, and tells the Android keyboard not to learn it.
+    in property <bool> secret: false;
+    /// Ready to type as soon as the field appears.
+    in property <bool> autofocus: false;
     callback accepted();
+    callback edited();
 
     height: 44px;
     // A TextInput narrower than 1px cannot take focus.
@@ -143,6 +148,17 @@ export component TextField inherits Rectangle {
         easing: ease-out;
     }
 
+    // Not `init`: that runs while the page is still being laid out, and moving
+    // the focus then makes Slint panic.
+    focus_timer := Timer {
+        interval: 1ms;
+        running: root.autofocus;
+        triggered => {
+            self.running = false;
+            input.focus();
+        }
+    }
+
     input := TextInput {
         x: Theme.sp_3;
         y: 0;
@@ -152,8 +168,12 @@ export component TextField inherits Rectangle {
         color: Theme.text;
         vertical-alignment: center;
         single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
         accepted => {
             root.accepted();
+        }
+        edited => {
+            root.edited();
         }
     }
 

@@ -11,7 +11,7 @@ Habit Stack is a privacy-first habit tracker written in Rust. All data is stored
 - **Core modules**:
   - `src/model.rs` – domain types: `Habit`, `HabitEntry`, `HabitStatus`
   - `src/storage.rs` – SQLite-backed persistence via `rusqlite`
-  - `src/backup.rs` – writes all stored data to a JSON file and reads it back
+  - `src/backup.rs` – writes all stored data to an encrypted file and reads it back
   - `src/view_model.rs` – `AppState` and Git-graph-style calendar view model
   - `src/main.rs` – app entrypoint, Slint wiring, callbacks
   - `src/lib.rs` – library entrypoint exporting core modules
@@ -22,7 +22,14 @@ Habit Stack is a privacy-first habit tracker written in Rust. All data is stored
 - All habit data is stored **locally only** in a SQLite database named `habits.db`.
 - The DB path is resolved via the `directories` crate to a platform-appropriate app-data directory.
 - No networking crates (HTTP, WebSockets, analytics, telemetry) are used.
-- **Settings → Back up now** saves all habits, history, reminders and settings to one JSON file. On desktop it goes to the Downloads folder; on Android you pick the location. **Restore** reads such a file and, after you confirm, replaces everything in the app with it.
+- **Settings → Back up now** saves everything in the app to one file, encrypted with a password you choose. On desktop it goes to the Downloads folder; on Android you pick the location. **Restore** reads such a file and, after you confirm, replaces everything in the app with it. Unencrypted `.json` backups from older versions can still be restored.
+- **A forgotten backup password cannot be recovered.**
+
+A backup is a `tar` archive encrypted in the open [age](https://age-encryption.org) format, so you can also open it without this app:
+
+```bash
+age -d habit-stack-backup-<time>.tar.age | tar x
+```
 
 ### Git-Style Habit Graph
 
