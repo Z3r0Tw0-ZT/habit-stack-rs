@@ -1,19 +1,25 @@
 package dev.habitstack;
 
 import android.Manifest;
+import android.annotation.TargetApi;
 import android.app.NativeActivity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.util.Log;
+import android.util.Size;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -26,12 +32,14 @@ import java.util.Arrays;
 /**
  * Slint draws into the NativeActivity; this subclass asks for the notification
  * permission, keeps the rolling alarm armed whenever the app is opened (which is
- * also when reminders may have been edited), and saves and opens backup files.
+ * also when reminders may have been edited), saves and opens backup files, and
+ * picks photos for the journal.
  */
 public class MainActivity extends NativeActivity {
     private static final int REQUEST_NOTIFICATIONS = 2001;
     private static final int REQUEST_BACKUP_FILE = 2002;
     private static final int REQUEST_RESTORE_FILE = 2003;
+    private static final int REQUEST_PHOTO = 2004;
     /** What every encrypted backup starts with. */
     private static final byte[] BACKUP_MAGIC =
             "age-encryption.org/".getBytes(StandardCharsets.US_ASCII);
@@ -40,6 +48,9 @@ public class MainActivity extends NativeActivity {
      * one, and stops a wrongly picked video filling the storage.
      */
     private static final int MAX_PLAIN_BYTES = 50 * 1024 * 1024;
+    /** Photos larger than this are shrunk anyway; see {@code photos::prepare}. */
+    private static final int PHOTO_SIDE = 1600;
+    private static final int MAX_PHOTO_BYTES = 50 * 1024 * 1024;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -124,6 +135,28 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    /**
+     * Called from Rust, off the UI thread. Neither screen needs a permission:
+     * the app only ever sees the one picture that was picked.
+     */
+    public void openPhotoPicker() {
+        runOnUiThread(() -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Intent photos = new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*");
+                try {
+                    startActivityForResult(photos, REQUEST_PHOTO);
+                    return;
+                } catch (ActivityNotFoundException e) {
+                    Log.w("HabitStack", "No photo picker", e);
+                }
+            }
+            Intent files = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("image/*");
+            startPicker(files, REQUEST_PHOTO);
+        });
+    }
+
     private void startPicker(Intent intent, int request) {
         try {
             startActivityForResult(intent, request);
@@ -151,6 +184,15 @@ public class MainActivity extends NativeActivity {
                     showMessage("Could not read the file");
                 } else {
                     Reminders.nativeRestoreFilePicked(copy.getAbsolutePath());
+                }
+            }).start();
+        } else if (requestCode == REQUEST_PHOTO && file != null) {
+            new Thread(() -> {
+                byte[] photo = readPhoto(file);
+                if (photo == null) {
+                    showMessage("Could not open the photo");
+                } else {
+                    Reminders.nativePhotoPicked(photo);
                 }
             }).start();
         }
@@ -189,6 +231,55 @@ public class MainActivity extends NativeActivity {
         }
         copy.delete();
         return null;
+    }
+
+    /** A picked picture in a format Rust can read, or null when that fails. */
+    private byte[] readPhoto(Uri source) {
+        try {
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? decodePhoto(source)
+                    : readPhotoFile(source);
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            Log.e("HabitStack", "Failed to read photo", e);
+            return null;
+        }
+    }
+
+    /**
+     * Lets Android open the picture, because it knows formats that Rust does
+     * not, such as the HEIC many phones take photos in. Turns it upright too.
+     */
+    @TargetApi(Build.VERSION_CODES.P)
+    private byte[] decodePhoto(Uri source) throws IOException {
+        Bitmap photo = ImageDecoder.decodeBitmap(
+                ImageDecoder.createSource(getContentResolver(), source),
+                (decoder, info, unused) -> {
+                    // Pictures in graphics memory cannot be written out again.
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    Size size = info.getSize();
+                    float scale = (float) PHOTO_SIDE
+                            / Math.max(size.getWidth(), size.getHeight());
+                    if (scale < 1) {
+                        decoder.setTargetSize(
+                                Math.max(1, Math.round(size.getWidth() * scale)),
+                                Math.max(1, Math.round(size.getHeight() * scale)));
+                    }
+                });
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        // JPEG would turn see-through parts black.
+        Bitmap.CompressFormat format = photo.hasAlpha()
+                ? Bitmap.CompressFormat.PNG
+                : Bitmap.CompressFormat.JPEG;
+        photo.compress(format, 95, out);
+        photo.recycle();
+        return out.toByteArray();
+    }
+
+    private byte[] readPhotoFile(Uri source) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (InputStream in = getContentResolver().openInputStream(source)) {
+            return in != null && copy(in, out, MAX_PHOTO_BYTES) ? out.toByteArray() : null;
+        }
     }
 
     private boolean writeBackup(Uri target) {

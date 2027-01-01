@@ -43,6 +43,9 @@ public final class Reminders {
     /** The app is leaving the screen; saves what is still being written. */
     static native void nativePaused();
 
+    /** Hands Rust a picture picked for the journal. */
+    static native void nativePhotoPicked(byte[] photo);
+
     /** Hands window insets, in logical pixels, to the Slint layout. */
     static native void nativeSetInsets(float top, float bottom);
 

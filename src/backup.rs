@@ -1,15 +1,17 @@
 //! Writes everything the app stores to a single file the user can keep, and
 //! reads such a file back.
 //!
-//! A backup is a `tar` archive holding `data.json`, encrypted with the user's
-//! password in the `age` format. Both are open standards, so the file can be
-//! opened without this app: `age -d <backup> | tar x`.
+//! A backup is a `tar` archive holding `data.json` and then the journal's
+//! photos, encrypted with the user's password in the `age` format. Both are open
+//! standards, so the file can be opened without this app:
+//! `age -d <backup> | tar x`.
 //!
 //! Version 1 backups were the bare JSON, unencrypted. They can still be
 //! restored but are no longer written.
 
 use crate::journal::Entry;
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
+use crate::photos;
 use crate::storage::Storage;
 use age::secrecy::SecretString;
 use age::{DecryptError, Decryptor, Encryptor};
@@ -42,6 +44,7 @@ const DATA_FILE: &str = "data.json";
 
 /// Far above any real backup; stops a wrongly picked video filling memory.
 const MAX_DATA_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_PHOTO_BYTES: u64 = 20 * 1024 * 1024;
 
 const NOT_A_BACKUP: &str = "this is not a Habit Stack backup";
 const DAMAGED: &str = "the file is damaged or incomplete";
@@ -110,12 +113,18 @@ pub fn to_json(storage: &Storage, now: NaiveDateTime) -> anyhow::Result<String> 
         .map(|(key, value)| (key, Value::String(value)))
         .collect();
 
+    let photos = storage.photo_ids()?;
     let journal = storage
         .journal_rows()?
         .iter()
         .map(|(date, payload)| {
             let mut item = Entry::from_payload(*date, payload)?.to_json();
             item["date"] = date.to_string().into();
+            item["photos"] = photos
+                .iter()
+                .filter(|(_, taken)| taken == date)
+                .map(|(id, _)| id.to_string())
+                .collect();
             Ok(item)
         })
         .collect::<anyhow::Result<Vec<Value>>>()?;
@@ -182,7 +191,12 @@ fn write_archive(
     // One consistent view, even if a reminder fires in the meantime.
     storage.in_transaction(|| {
         let json = to_json(storage, now)?;
-        append(&mut archive, DATA_FILE, json.as_bytes(), now)
+        append(&mut archive, DATA_FILE, json.as_bytes(), now)?;
+        // One at a time: together they could be more than fits in memory.
+        for (id, _) in storage.photo_ids()? {
+            append(&mut archive, &photo_name(id), &storage.photo(id)?, now)?;
+        }
+        Ok(())
     })?;
 
     // `finish` marks the end of the encrypted data; without it the file would
@@ -192,6 +206,10 @@ fn write_archive(
         .map_err(|e| e.into_error())?
         .sync_all()?;
     Ok(())
+}
+
+fn photo_name(id: Uuid) -> String {
+    format!("photos/{id}")
 }
 
 fn append(
@@ -253,7 +271,15 @@ pub fn restore(storage: &Storage, path: &Path, password: &SecretString) -> anyho
     storage.in_transaction(|| {
         {
             let mut items = archive.entries().context(DAMAGED)?;
-            storage.replace_all(&read_data_item(&mut items)?)?;
+            let backup = read_data_item(&mut items)?;
+            storage.replace_all(&backup)?;
+            // The photos follow in the order `data.json` names them.
+            for entry in backup.journal.iter().flatten() {
+                for id in &entry.photos {
+                    let photo = read_item(&mut items, &photo_name(*id), MAX_PHOTO_BYTES)?;
+                    storage.add_photo(*id, entry.date, &photo)?;
+                }
+            }
             if items.next().is_some() {
                 bail!(DAMAGED);
             }
@@ -281,17 +307,25 @@ fn open_archive(path: &Path, password: &SecretString) -> anyhow::Result<tar::Arc
     Ok(tar::Archive::new(reader))
 }
 
-/// Takes the next item, which has to be `data.json`.
 fn read_data_item<R: Read>(items: &mut tar::Entries<R>) -> anyhow::Result<Backup> {
+    let text = read_item(items, DATA_FILE, MAX_DATA_BYTES)?;
+    parse(std::str::from_utf8(&text).map_err(|_| anyhow!(DAMAGED))?)
+}
+
+/// Reads the next item, which has to be the one called `name`.
+fn read_item<R: Read>(
+    items: &mut tar::Entries<R>,
+    name: &str,
+    limit: u64,
+) -> anyhow::Result<Vec<u8>> {
     let item = items
         .next()
-        .ok_or_else(|| anyhow!(NOT_A_BACKUP))?
+        .ok_or_else(|| anyhow!(DAMAGED))?
         .context(DAMAGED)?;
-    if item.path().context(DAMAGED)?.as_os_str() != DATA_FILE {
-        bail!(NOT_A_BACKUP);
+    if item.path().context(DAMAGED)?.as_os_str() != name {
+        bail!(DAMAGED);
     }
-    let text = read_limited(item, MAX_DATA_BYTES)?;
-    parse(std::str::from_utf8(&text).map_err(|_| anyhow!(DAMAGED))?)
+    read_limited(item, limit)
 }
 
 fn read_limited(source: impl Read, limit: u64) -> anyhow::Result<Vec<u8>> {
@@ -371,7 +405,11 @@ pub fn parse(text: &str) -> anyhow::Result<Backup> {
     if version >= 2 {
         let entries = list_of(&root["journal"], "entries")?
             .iter()
-            .map(|item| Entry::from_json(date_of(item, "date")?, item))
+            .map(|item| {
+                let mut entry = Entry::from_json(date_of(item, "date")?, item)?;
+                entry.photos = photos_of(item)?;
+                Ok(entry)
+            })
             .collect::<anyhow::Result<_>>()?;
         backup.journal = Some(entries);
     }
@@ -397,6 +435,17 @@ fn parse_reminder(habit_id: Uuid, item: &Value) -> anyhow::Result<Reminder> {
             Some(date_of(item, "last_fired")?)
         },
     })
+}
+
+fn photos_of(item: &Value) -> anyhow::Result<Vec<Uuid>> {
+    let list = list_of(item, "photos")?;
+    if list.len() > photos::MAX_PER_ENTRY {
+        bail!("bad photos");
+    }
+    list.iter()
+        .map(|id| id.as_str().and_then(|id| Uuid::parse_str(id).ok()))
+        .collect::<Option<_>>()
+        .ok_or_else(|| anyhow!("bad photos"))
 }
 
 // Small readers that name the bad field when a value is missing or wrong.

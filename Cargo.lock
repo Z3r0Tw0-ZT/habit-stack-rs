@@ -2236,6 +2236,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "directories",
+ "image",
  "jni",
  "rfd",
  "rusqlite",

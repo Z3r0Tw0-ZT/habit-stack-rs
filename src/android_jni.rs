@@ -1,21 +1,21 @@
-//! JNI surface for the Android reminder receiver and backups.
+//! JNI surface for the Android reminder receiver, backups and photos.
 //!
 //! The receiver is a thin Java shim that asks these functions what is due and
 //! when to wake next; the decisions stay in `crate::reminders`, where they are
 //! unit-tested, rather than being reimplemented against the Android APIs.
 //!
-//! Calls go Java -> Rust, except the two `open_*_picker` functions: only the
+//! Calls go Java -> Rust, except the `open_*_picker` functions: only the
 //! activity can open the system's file screens.
 
 use crate::reminders;
 use crate::storage::Storage;
 use chrono::Local;
-use jni::objects::{JClass, JObject, JString};
+use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 use slint::android::AndroidApp;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 
@@ -79,6 +79,26 @@ pub fn open_restore_picker() -> anyhow::Result<()> {
     })
 }
 
+/// Asks the activity to show the system's photo screen. The activity then
+/// passes the picture to `nativePhotoPicked`.
+pub fn open_photo_picker() -> anyhow::Result<()> {
+    with_activity(|env, activity| {
+        env.call_method(activity, "openPhotoPicker", "()V", &[])?;
+        Ok(())
+    })
+}
+
+/// The last picked photo, until the UI takes it. Kept out of the file system,
+/// where it would be readable even with a passcode on the journal.
+static PICKED_PHOTO: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+pub fn take_picked_photo() -> Option<Vec<u8>> {
+    PICKED_PHOTO
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
 fn db_path(env: &mut JNIEnv, files_dir: &JString) -> Option<PathBuf> {
     let dir: String = env.get_string(files_dir).ok()?.into();
     Some(PathBuf::from(dir).join("habits.db"))
@@ -131,6 +151,20 @@ pub extern "system" fn Java_dev_habitstack_Reminders_nativeRestoreFilePicked<'lo
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.invoke_restore_file_picked(path.into());
         });
+    }
+}
+
+/// Hands the UI a photo picked for the journal.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_habitstack_Reminders_nativePhotoPicked<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    photo: JByteArray<'local>,
+) {
+    let Ok(photo) = env.convert_byte_array(&photo) else { return };
+    *PICKED_PHOTO.lock().unwrap_or_else(PoisonError::into_inner) = Some(photo);
+    if let Some(weak) = crate::app::WINDOW.get() {
+        let _ = weak.upgrade_in_event_loop(|app| app.invoke_journal_photo_picked());
     }
 }
 

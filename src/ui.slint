@@ -1,12 +1,12 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "ui/theme.slint";
-import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, ReminderView } from "ui/types.slint";
-import { Cursor, TabBar } from "ui/components.slint";
-import { JournalPage } from "ui/journal.slint";
+import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, JournalPhoto, ReminderView } from "ui/types.slint";
+import { BusyOverlay, Cursor, TabBar } from "ui/components.slint";
+import { JournalPage, PhotoViewer } from "ui/journal.slint";
 import { TodayPage, GraphPage, HabitsPage, SettingsPage } from "ui/pages.slint";
 
 // Re-exported so slint-build generates the matching Rust types.
-export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, ReminderView, Theme }
+export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, JournalEditor, JournalItem, JournalPhoto, ReminderView, Theme }
 
 export component AppWindow inherits Window {
     title: "Habit Stack";
@@ -46,6 +46,10 @@ export component AppWindow inherits Window {
     in-out property <int> journal_section;
     in property <JournalEditor> journal_editor;
     in-out property <string> journal_text;
+    in property <[JournalPhoto]> journal_photos;
+    in property <int> journal_most_photos;
+    /// The photo shown over the whole window. Its id is empty when none is.
+    in-out property <JournalPhoto> viewed_photo;
     in property <[JournalItem]> journal_items;
     in property <string> journal_items_label;
     in property <bool> journal_has_more;
@@ -88,6 +92,11 @@ export component AppWindow inherits Window {
     callback journal_text_edited(text: string);
     callback journal_next_prompt();
     callback journal_clear_prompt();
+    callback journal_photo_requested();
+    /// Called from Rust once the Android activity has handed over a photo.
+    callback journal_photo_picked();
+    callback journal_photo_opened(id: string);
+    callback journal_photo_removed(id: string);
     callback journal_query_edited();
     callback journal_show_more();
     callback journal_entry_picked(date: string);
@@ -214,6 +223,8 @@ export component AppWindow inherits Window {
                     section <=> root.journal_section;
                     editor: root.journal_editor;
                     text <=> root.journal_text;
+                    photos: root.journal_photos;
+                    most_photos: root.journal_most_photos;
                     items: root.journal_items;
                     items_label: root.journal_items_label;
                     has_more: root.journal_has_more;
@@ -232,6 +243,13 @@ export component AppWindow inherits Window {
                     }
                     clear_prompt => {
                         root.journal_clear_prompt();
+                    }
+                    add_photo => {
+                        root.journal_photo_requested();
+                    }
+                    open_photo(photo) => {
+                        root.viewed_photo = photo;
+                        root.journal_photo_opened(photo.id);
                     }
                     query_edited => {
                         root.journal_query_edited();
@@ -341,5 +359,26 @@ export component AppWindow inherits Window {
         if root.covered > 0px : Rectangle {
             height: root.covered;
         }
+    }
+
+    if root.viewed_photo.id != "" : PhotoViewer {
+        picture: root.viewed_photo.picture;
+        top_inset: root.top_inset;
+        bottom_inset: root.bottom_inset;
+        dismissed => {
+            root.close_photo();
+        }
+        remove => {
+            root.journal_photo_removed(root.viewed_photo.id);
+            root.close_photo();
+        }
+    }
+
+    function close_photo() {
+        root.viewed_photo = { id: "" };
+    }
+
+    if root.data_step == DataStep.busy : BusyOverlay {
+        label: root.backup_status;
     }
 }

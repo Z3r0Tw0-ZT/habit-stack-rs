@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
-import { JournalEditor, JournalItem } from "types.slint";
+import { JournalEditor, JournalItem, JournalPhoto } from "types.slint";
 import {
-    Card, SectionLabel, TextField, TextArea, GhostButton, Segmented, StepArrow,
+    Card, SectionLabel, TextField, TextArea, GhostButton, Overlay, Segmented, StepArrow,
 } from "components.slint";
 
 component MoodButton inherits Rectangle {
@@ -107,6 +107,146 @@ component EntryRow inherits Rectangle {
     }
 }
 
+component PhotoTile inherits Rectangle {
+    in property <image> picture;
+    callback clicked();
+
+    height: self.width;
+    border-radius: Theme.r_md;
+    background: Theme.surface_alt;
+    clip: true;
+    accessible-role: button;
+    accessible-label: "Photo";
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+        image-fit: cover;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component AddPhotoTile inherits Rectangle {
+    callback clicked();
+
+    border-radius: Theme.r_md;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: touch.pressed ? Theme.surface_alt : transparent;
+    accessible-role: button;
+    accessible-label: "Add photo";
+
+    Text {
+        text: "+";
+        font-size: Theme.fs_display;
+        font-weight: 300;
+        color: Theme.text_muted;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// A button that stays readable on black in both themes.
+component OverlayButton inherits Rectangle {
+    in property <string> label;
+    in property <color> tint: #FAFAFA;
+    callback clicked();
+
+    height: 48px;
+    horizontal-stretch: 1;
+    preferred-width: 1px;
+    border-radius: Theme.r_md;
+    background: touch.pressed ? #27272A : #18181B;
+    accessible-role: button;
+    accessible-label: root.label;
+
+    Text {
+        text: root.label;
+        font-size: Theme.fs_label;
+        font-weight: 600;
+        color: root.tint;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// One photo over the whole window.
+export component PhotoViewer inherits Overlay {
+    in property <image> picture;
+    in property <length> top_inset;
+    in property <length> bottom_inset;
+    callback remove();
+
+    property <bool> asking;
+
+    background: #000000;
+
+    VerticalLayout {
+        padding-top: root.top_inset + Theme.sp_2;
+        padding-bottom: root.bottom_inset + Theme.sp_2;
+        padding-left: Theme.sp_4;
+        padding-right: Theme.sp_4;
+        spacing: Theme.sp_2;
+
+        Image {
+            source: root.picture;
+            image-fit: contain;
+            // The space that is left, whatever the picture measures.
+            vertical-stretch: 1;
+            preferred-width: 1px;
+            preferred-height: 1px;
+            min-height: 0px;
+        }
+
+        if root.asking : Text {
+            text: "Remove this photo from your journal? This can't be undone.";
+            font-size: Theme.fs_label;
+            color: #FAFAFA;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.sp_2;
+            OverlayButton {
+                label: root.asking ? "Keep" : "Close";
+                clicked => {
+                    if (root.asking) {
+                        root.asking = false;
+                    } else {
+                        root.dismissed();
+                    }
+                }
+            }
+            OverlayButton {
+                label: "Remove";
+                tint: #F87171;
+                clicked => {
+                    if (root.asking) {
+                        root.remove();
+                    } else {
+                        root.asking = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component JournalPage inherits VerticalLayout {
     in property <color> accent;
     in property <[string]> mood_emojis;
@@ -116,6 +256,8 @@ export component JournalPage inherits VerticalLayout {
 
     in property <JournalEditor> editor;
     in-out property <string> text;
+    in property <[JournalPhoto]> photos;
+    in property <int> most_photos;
     in property <[JournalItem]> items;
     in property <string> items_label;
     in property <bool> has_more;
@@ -126,6 +268,8 @@ export component JournalPage inherits VerticalLayout {
     callback text_edited(text: string);
     callback next_prompt();
     callback clear_prompt();
+    callback add_photo();
+    callback open_photo(photo: JournalPhoto);
     callback query_edited();
     callback show_more();
     callback entry_picked(date: string);
@@ -209,7 +353,43 @@ export component JournalPage inherits VerticalLayout {
                 }
             }
 
+            // Four tiles to a row, however many of them are used.
+            if root.photos.length > 0 : photo_row := Rectangle {
+                property <length> tile: (self.width - Theme.sp_2 * 3) / 4;
+                height: self.tile;
+                for photo[i] in root.photos : PhotoTile {
+                    x: i * (photo_row.tile + Theme.sp_2);
+                    width: photo_row.tile;
+                    picture: photo.picture;
+                    clicked => {
+                        root.open_photo(photo);
+                    }
+                }
+                if root.photos.length < root.most_photos : AddPhotoTile {
+                    x: root.photos.length * (photo_row.tile + Theme.sp_2);
+                    width: photo_row.tile;
+                    height: photo_row.tile;
+                    clicked => {
+                        root.add_photo();
+                    }
+                }
+            }
+            if root.photos.length == 0 && root.editor.prompt != "" : GhostButton {
+                label: "Add a photo";
+                tint: Theme.text_muted;
+                clicked => {
+                    root.add_photo();
+                }
+            }
+
             HorizontalLayout {
+                if root.photos.length == 0 && root.editor.prompt == "" : GhostButton {
+                    label: "Add a photo";
+                    tint: Theme.text_muted;
+                    clicked => {
+                        root.add_photo();
+                    }
+                }
                 GhostButton {
                     label: root.editor.prompt == "" ? "Give me a prompt" : "Another prompt";
                     tint: Theme.text_muted;

@@ -14,6 +14,8 @@ age = { version = "0.13", default-features = false }
 anyhow = "1.0.102"
 chrono = "0.4.44"
 directories = "6.0.0"
+# Shrinks journal photos. Slint already brings it in.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rusqlite = { version = "0.38.0", features = ["bundled"] }
 serde = "1.0.228"
 serde_json = "1.0.149"
@@ -37,7 +39,7 @@ slint-build = "1.15.1"
 tempfile = "3.17.1"
 
 # Turning a password into a key is slow on purpose, and without optimisation it
-# takes many times longer still.
+# takes many times longer still. Photos are no better.
 [profile.dev.package]
 scrypt = { opt-level = 3 }
 salsa20 = { opt-level = 3 }
@@ -45,3 +47,10 @@ pbkdf2 = { opt-level = 3 }
 sha2 = { opt-level = 3 }
 chacha20 = { opt-level = 3 }
 poly1305 = { opt-level = 3 }
+image = { opt-level = 3 }
+image-webp = { opt-level = 3 }
+png = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+zune-core = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }

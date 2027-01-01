@@ -1,11 +1,13 @@
 //! The journal: one entry per day, with a mood, an optional writing prompt and
-//! free text.
+//! free text, and a few photos.
 
+use crate::photos;
 use crate::storage::Storage;
-use anyhow::{anyhow, Context};
+use anyhow::{anyhow, bail, Context};
 use chrono::{Datelike, NaiveDate};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use uuid::Uuid;
 
 pub const MOODS: [(&str, &str); 5] = [
     ("\u{1F61E}", "Awful"),
@@ -77,6 +79,8 @@ pub struct Entry {
     pub mood: Option<u8>,
     pub prompt: Option<String>,
     pub text: String,
+    /// Stored apart from the rest, in rows of their own.
+    pub photos: Vec<Uuid>,
 }
 
 impl Entry {
@@ -86,12 +90,13 @@ impl Entry {
             mood: None,
             prompt: None,
             text: String::new(),
+            photos: Vec::new(),
         }
     }
 
     /// A prompt alone is not an entry: nothing of the user's would be lost.
     pub fn is_blank(&self) -> bool {
-        self.mood.is_none() && self.text.trim().is_empty()
+        self.mood.is_none() && self.text.trim().is_empty() && self.photos.is_empty()
     }
 
     pub fn mood_emoji(&self) -> &'static str {
@@ -100,7 +105,8 @@ impl Entry {
             .map_or("", |(emoji, _)| emoji)
     }
 
-    /// The fields other than the date, as stored and as written to a backup.
+    /// Everything but the date and the photos, which are kept next to this both
+    /// in storage and in a backup.
     pub fn to_json(&self) -> Value {
         json!({ "mood": self.mood, "prompt": self.prompt, "text": self.text })
     }
@@ -124,6 +130,7 @@ impl Entry {
             mood,
             prompt,
             text: text.to_string(),
+            photos: Vec::new(),
         })
     }
 
@@ -159,6 +166,11 @@ impl Journal {
             // One unreadable day must not cost the user all the others.
             if let Ok(entry) = Entry::from_payload(date, &payload) {
                 entries.insert(date, entry);
+            }
+        }
+        for (id, date) in storage.photo_ids()? {
+            if let Some(entry) = entries.get_mut(&date) {
+                entry.photos.push(id);
             }
         }
         let mut journal = Self {
@@ -240,16 +252,54 @@ impl Journal {
         if !self.unsaved {
             return Ok(());
         }
-        let date = self.draft.date;
+        write(storage, &self.draft)?;
+        self.settle();
+        Ok(())
+    }
+
+    /// Takes note that storage now holds the page as it is.
+    fn settle(&mut self) {
         if self.draft.is_blank() {
-            storage.delete_journal_row(date)?;
-            self.entries.remove(&date);
+            self.entries.remove(&self.draft.date);
         } else {
-            storage.put_journal_row(date, &self.draft.to_payload())?;
-            self.entries.insert(date, self.draft.clone());
+            self.entries.insert(self.draft.date, self.draft.clone());
         }
         self.unsaved = false;
+    }
+
+    /// Puts a picture made by `photos::prepare` on the page, and saves it.
+    pub fn add_photo(&mut self, storage: &Storage, jpeg: &[u8]) -> anyhow::Result<()> {
+        if self.draft.photos.len() >= photos::MAX_PER_ENTRY {
+            bail!("this day already has {} photos", photos::MAX_PER_ENTRY);
+        }
+        let id = Uuid::new_v4();
+        let mut page = self.draft.clone();
+        page.photos.push(id);
+        storage.in_transaction(|| {
+            write(storage, &page)?;
+            storage.add_photo(id, page.date, jpeg)
+        })?;
+        self.draft = page;
+        self.settle();
         Ok(())
+    }
+
+    /// Takes a picture off the page for good, and saves it.
+    pub fn remove_photo(&mut self, storage: &Storage, id: Uuid) -> anyhow::Result<()> {
+        let mut page = self.draft.clone();
+        page.photos.retain(|photo| *photo != id);
+        storage.in_transaction(|| {
+            storage.delete_photo(id)?;
+            write(storage, &page)
+        })?;
+        self.draft = page;
+        self.settle();
+        Ok(())
+    }
+
+    /// The stored picture, as a JPEG.
+    pub fn photo(&self, storage: &Storage, id: Uuid) -> anyhow::Result<Vec<u8>> {
+        storage.photo(id)
     }
 
     /// Entries containing `query` in their text or prompt, newest first: at
@@ -279,6 +329,14 @@ impl Journal {
             }
         }
         (hits, total)
+    }
+}
+
+fn write(storage: &Storage, entry: &Entry) -> anyhow::Result<()> {
+    if entry.is_blank() {
+        storage.delete_journal_row(entry.date)
+    } else {
+        storage.put_journal_row(entry.date, &entry.to_payload())
     }
 }
 

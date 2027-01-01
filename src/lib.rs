@@ -4,6 +4,7 @@ pub mod app;
 pub mod backup;
 pub mod journal;
 pub mod model;
+pub mod photos;
 pub mod reminders;
 pub mod storage;
 pub mod view_model;
