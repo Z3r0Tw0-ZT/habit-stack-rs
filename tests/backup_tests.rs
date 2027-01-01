@@ -2,6 +2,7 @@ use age::secrecy::SecretString;
 use chrono::{NaiveDate, NaiveDateTime};
 use habit_stack_rs::backup;
 use habit_stack_rs::model::{Habit, HabitStatus, Reminder};
+use habit_stack_rs::pet::Pet;
 use habit_stack_rs::storage::Storage;
 use habit_stack_rs::view_model::AppState;
 use serde_json::Value;
@@ -78,6 +79,8 @@ fn sample_storage() -> (Storage, NamedTempFile) {
     }
     storage.upsert_reminder(&Reminder::new(habit.id)).unwrap();
     storage.set_setting("graph_weeks", "26").unwrap();
+    // Opening the app adds a pet to any storage without one.
+    Pet::load(&storage, date).unwrap();
     (storage, db)
 }
 

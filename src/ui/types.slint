@@ -130,6 +130,34 @@ export struct InsightsView {
     habits_note: string,
 }
 
+export struct PetView {
+    // Whether the user wants to see it at all.
+    shown: bool,
+    name: string,
+    color_index: int,
+    // 0 = egg, 1 = hatchling, 2 = young, 3 = adult.
+    stage: int,
+    stage_label: string,
+    // Out on an adventure.
+    away: bool,
+    // Asleep until the first thing is done that day.
+    awake: bool,
+    status: string,
+    // Towards the next stage and today's goal, from 0 to 1.
+    growth: float,
+    growth_label: string,
+    energy: float,
+    energy_label: string,
+    trips_label: string,
+    since_label: string,
+}
+
+// What the pet has to tell after an adventure.
+export struct PetStory {
+    date: string,
+    text: string,
+}
+
 // The journal's passcode and fingerprint unlock.
 export struct LockView {
     on: bool,

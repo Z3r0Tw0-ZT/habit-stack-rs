@@ -26,6 +26,7 @@ pub(crate) mod fingerprint;
 mod insights;
 mod journal;
 mod lock;
+mod pet;
 
 /// What a callback needs to do its work.
 #[derive(Clone)]
@@ -323,6 +324,8 @@ fn push_state(app: &AppWindow, state: &AppState) {
             .map(|l| (*l).into())
             .collect::<Vec<slint::SharedString>>(),
     ))));
+
+    pet::push(app, state);
 }
 
 /// Resets the whole add form, not just the name: the next habit should not
@@ -488,6 +491,7 @@ pub fn run() {
     backup::wire(&app, &shared);
     journal::wire(&app, &ctx);
     lock::wire(&app, &ctx);
+    pet::wire(&app, &ctx);
 
     // Clearing the fields is a UI concern, so these sit outside the macro.
     app.on_add_habit_requested({
@@ -539,6 +543,7 @@ pub fn run() {
             if rolled {
                 journal::push_all(&app, &state);
             }
+            pet::tick(&app, &mut state);
         }
     });
 

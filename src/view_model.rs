@@ -1,6 +1,7 @@
 use crate::crypto::JournalKey;
 use crate::journal::Journal;
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
+use crate::pet::Pet;
 use crate::reminders::{self, DueReminder};
 use crate::storage::Storage;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Weekday};
@@ -61,6 +62,7 @@ pub const SETTING_THEME_MODE: &str = "theme_mode";
 pub const SETTING_ACCENT_INDEX: &str = "accent_index";
 pub const SETTING_GRAPH_WEEKS: &str = "graph_weeks";
 pub const SETTING_WEEK_START: &str = "week_start";
+pub const SETTING_PET_SHOWN: &str = "pet_shown";
 
 /// Selectable graph window lengths, in weeks.
 pub const GRAPH_WEEK_CHOICES: [i64; 3] = [12, 17, 26];
@@ -271,6 +273,9 @@ pub struct AppState {
     pub graph_weeks: i64,
     pub week_start: WeekStart,
     pub journal: Journal,
+    pub pet: Pet,
+    /// Hiding the pet does not stop it from growing.
+    pub pet_shown: bool,
     pub today: NaiveDate,
     pub window: (NaiveDate, NaiveDate),
 }
@@ -279,9 +284,12 @@ impl AppState {
     pub fn new(storage: Storage) -> anyhow::Result<Self> {
         let today = Local::now().date_naive();
         let journal = Journal::load(&storage, today)?;
+        let pet = Pet::load(&storage, today)?;
         let mut state = Self {
             storage,
             journal,
+            pet,
+            pet_shown: true,
             habits: Vec::new(),
             entries: Vec::new(),
             graphs: Vec::new(),
@@ -312,6 +320,7 @@ impl AppState {
         }
         self.load_settings()?;
         self.journal = Journal::load(&self.storage, self.today)?;
+        self.pet = Pet::load(&self.storage, self.today)?;
         self.refresh()?;
         Ok(())
     }
@@ -353,6 +362,7 @@ impl AppState {
             .get_setting(SETTING_WEEK_START)?
             .and_then(|v| WeekStart::parse(&v))
             .unwrap_or(WeekStart::Monday);
+        self.pet_shown = self.storage.get_setting(SETTING_PET_SHOWN)?.as_deref() != Some("0");
         Ok(())
     }
 
@@ -391,7 +401,24 @@ impl AppState {
         self.graphs = graphs;
         self.totals = totals;
         self.recompute_due(Local::now().naive_local());
-        Ok(())
+        self.sync_pet()
+    }
+
+    /// Credits the pet with what was done today. Needed after anything that
+    /// changes today's check-ins or journal entry.
+    pub fn sync_pet(&mut self) -> anyhow::Result<()> {
+        // Another thread has the database, and everything is loaded anew after.
+        if self.journal.is_frozen() {
+            return Ok(());
+        }
+        let habits: Vec<(Uuid, bool)> = self
+            .habits
+            .iter()
+            .map(|habit| (habit.id, self.done_today(habit.id)))
+            .collect();
+        let wrote = self.storage.has_journal_row(self.today)?;
+        let now = Local::now().naive_local();
+        self.pet.sync(&self.storage, now, self.today, &habits, wrote)
     }
 
     fn build_weeks(
@@ -691,6 +718,12 @@ impl AppState {
         self.storage
             .set_setting(SETTING_WEEK_START, week_start.as_str())?;
         self.refresh()
+    }
+
+    pub fn set_pet_shown(&mut self, shown: bool) -> anyhow::Result<()> {
+        self.pet_shown = shown;
+        self.storage
+            .set_setting(SETTING_PET_SHOWN, if shown { "1" } else { "0" })
     }
 
     // ------------------------------------------------------------ reminders

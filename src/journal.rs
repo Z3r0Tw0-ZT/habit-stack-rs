@@ -261,6 +261,11 @@ impl Journal {
         self.frozen = true;
     }
 
+    /// Whether another thread is at work on the database.
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
+    }
+
     fn check_writable(&self) -> anyhow::Result<()> {
         if self.is_locked() {
             bail!("the journal is locked");

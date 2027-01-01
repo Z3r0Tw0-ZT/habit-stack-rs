@@ -4,7 +4,7 @@
 //! which re-sends everything: doing that on each keystroke would move the
 //! cursor and rebuild the page being typed on.
 
-use super::{background, insights, model, plural, AppWindow, Ctx, JournalEditor, JournalItem, JournalPhoto};
+use super::{background, insights, model, pet, plural, AppWindow, Ctx, JournalEditor, JournalItem, JournalPhoto};
 use crate::journal::MOODS;
 use crate::photos;
 use crate::view_model::AppState;
@@ -144,6 +144,7 @@ fn add_photo(
                 }
                 push_photos(app, state);
                 push_list(app, state);
+                pet::sync(app, state);
             });
         },
     );
@@ -218,6 +219,7 @@ pub(super) fn save(app: &AppWindow, state: &mut AppState) {
         Err(e) => push_editor(app, state, &format!("Could not save: {e}")),
     }
     push_list(app, state);
+    pet::sync(app, state);
 }
 
 pub(super) fn wire(app: &AppWindow, ctx: &Ctx) {
@@ -387,6 +389,7 @@ fn wire_photos(app: &AppWindow, ctx: &Ctx) {
                 }
                 push_photos(app, state);
                 push_list(app, state);
+                pet::sync(app, state);
             });
         }
     });
@@ -395,7 +398,10 @@ fn wire_photos(app: &AppWindow, ctx: &Ctx) {
 fn open(app: &AppWindow, state: &mut AppState, date: NaiveDate) {
     let today = state.today;
     match state.journal.open(&state.storage, date, today) {
-        Ok(()) => push_all(app, state),
+        Ok(()) => {
+            push_all(app, state);
+            pet::sync(app, state);
+        }
         // Stays on the page, so the unsaved text is still there.
         Err(e) => push_editor(app, state, &format!("Could not save: {e}")),
     }

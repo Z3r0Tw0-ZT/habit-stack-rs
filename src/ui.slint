@@ -1,12 +1,13 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "ui/theme.slint";
-import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, InsightsView, JournalEditor, JournalItem, JournalPhoto, LockStep, LockView, MoodComparison, MoodPoint, ReminderView } from "ui/types.slint";
+import { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, InsightsView, JournalEditor, JournalItem, JournalPhoto, LockStep, LockView, MoodComparison, MoodPoint, PetStory, PetView, ReminderView } from "ui/types.slint";
 import { BusyOverlay, Cursor, TabBar } from "ui/components.slint";
 import { JournalPage, PhotoViewer } from "ui/journal.slint";
+import { PetPage } from "ui/pet.slint";
 import { TodayPage, GraphPage, HabitsPage, SettingsPage } from "ui/pages.slint";
 
 // Re-exported so slint-build generates the matching Rust types.
-export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, InsightsView, JournalEditor, JournalItem, JournalPhoto, LockStep, LockView, MoodComparison, MoodPoint, ReminderView, Theme }
+export { DataStep, GraphDay, GraphWeek, HabitGraph, HabitItem, HabitStats, InsightsView, JournalEditor, JournalItem, JournalPhoto, LockStep, LockView, MoodComparison, MoodPoint, PetStory, PetView, ReminderView, Theme }
 
 export component AppWindow inherits Window {
     title: "Habit Stack";
@@ -68,6 +69,15 @@ export component AppWindow inherits Window {
     /// What the journal is being rewritten for, or empty.
     in property <string> journal_busy;
 
+    in property <PetView> pet;
+    in property <[PetStory]> pet_stories;
+    in property <bool> pet_has_more_stories;
+    in-out property <int> pet_story_limit;
+    in property <string> pet_rules;
+    in-out property <string> pet_name_problem;
+    /// Whether the Today tab shows the pet's page instead of the habits.
+    in-out property <bool> pet_open;
+
     in-out property <string> new_habit_name;
     in-out property <int> new_color_index;
     /// -1 means no emoji.
@@ -125,6 +135,10 @@ export component AppWindow inherits Window {
     callback lock_change(current: string, passcode: string, repeated: string);
     callback lock_turn_off(current: string);
     callback fingerprint_toggled(on: bool);
+    callback pet_renamed(name: string);
+    callback pet_recolored(index: int);
+    callback pet_more_stories();
+    callback pet_shown_toggled(shown: bool);
     /// The user is reading or typing, which no other callback may show.
     callback user_active();
     /// The app is leaving the screen, and is back. Android only.
@@ -172,6 +186,7 @@ export component AppWindow inherits Window {
     }
     changed active_tab => {
         scroll.viewport-y = 0;
+        root.pet_open = false;
         root.user_active();
         if (root.active_tab == 2) {
             root.journal_shown();
@@ -180,6 +195,10 @@ export component AppWindow inherits Window {
                 root.insights_shown();
             }
         }
+    }
+    changed pet_open => {
+        scroll.viewport-y = 0;
+        root.pet_name_problem = "";
     }
     changed journal_section => {
         scroll.viewport-y = 0;
@@ -250,9 +269,36 @@ export component AppWindow inherits Window {
                     weekday_labels: root.weekday_labels;
                 }
 
-                if root.active_tab == 1 : TodayPage {
+                if root.active_tab == 1 && root.pet_open : PetPage {
+                    pet: root.pet;
+                    stories: root.pet_stories;
+                    has_more_stories: root.pet_has_more_stories;
+                    palette: root.palette;
+                    accent: root.accent;
+                    rules: root.pet_rules;
+                    name_problem: root.pet_name_problem;
+                    closed => {
+                        root.pet_open = false;
+                    }
+                    renamed(name) => {
+                        root.pet_renamed(name);
+                    }
+                    recolored(index) => {
+                        root.pet_recolored(index);
+                    }
+                    more_stories => {
+                        root.pet_more_stories();
+                    }
+                }
+
+                if root.active_tab == 1 && !root.pet_open : TodayPage {
                     habits: root.habits;
                     accent: root.accent;
+                    pet: root.pet;
+                    pet_tone: root.palette[root.pet.color_index];
+                    pet_opened => {
+                        root.pet_open = true;
+                    }
                     due_count: root.due_count;
                     due_label: root.due_label;
                     toggle(id) => {
@@ -381,6 +427,10 @@ export component AppWindow inherits Window {
                     accent_index: root.accent_index;
                     graph_weeks: root.graph_weeks;
                     week_start_sunday: root.week_start_sunday;
+                    pet_shown: root.pet.shown;
+                    pet_shown_toggled(shown) => {
+                        root.pet_shown_toggled(shown);
+                    }
                     journal_lock: root.journal_lock;
                     lock_step <=> root.lock_step;
                     lock_status <=> root.lock_status;

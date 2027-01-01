@@ -12,8 +12,9 @@
 use crate::crypto::Lock;
 use crate::journal::Entry;
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
+use crate::pet::{self, Event, EventKind, Identity};
 use crate::photos;
-use crate::storage::Storage;
+use crate::storage::{Storage, TIME_FORMAT};
 use age::secrecy::SecretString;
 use age::{DecryptError, Decryptor, Encryptor};
 use anyhow::{anyhow, bail, Context};
@@ -61,6 +62,8 @@ pub struct Backup {
     pub settings: Vec<(String, String)>,
     /// `None` in backups from before there was a journal.
     pub journal: Option<JournalCopy>,
+    /// `None` in backups from before there was a pet.
+    pub pet: Option<PetCopy>,
 }
 
 /// The journal exactly as it is stored. With a passcode on it, that means
@@ -72,6 +75,12 @@ pub struct JournalCopy {
 }
 
 #[derive(Debug, Clone)]
+pub struct PetCopy {
+    pub identity: Identity,
+    pub events: Vec<Event>,
+}
+
+#[derive(Debug, Clone)]
 pub struct JournalDay {
     pub date: NaiveDate,
     pub payload: Vec<u8>,
@@ -79,7 +88,7 @@ pub struct JournalDay {
 }
 
 /// Every habit (archived ones too) with its check-ins and reminder, the app
-/// settings, and the journal.
+/// settings, the journal, and the pet.
 pub fn to_json(storage: &Storage, now: NaiveDateTime) -> anyhow::Result<String> {
     // Dates are compared as text in SQL, so stay within four-digit years.
     let first = NaiveDate::from_ymd_opt(0, 1, 1).unwrap_or_default();
@@ -158,12 +167,38 @@ pub fn to_json(storage: &Storage, now: NaiveDateTime) -> anyhow::Result<String> 
         })
     });
 
+    let pet = match storage.pet()? {
+        Some(pet) => {
+            let events: Vec<Value> = storage
+                .pet_events()?
+                .iter()
+                .map(|e| {
+                    json!({
+                        "date": e.date.to_string(),
+                        "kind": e.kind.as_str(),
+                        "ref": e.reference,
+                        "xp": e.xp,
+                        "started_at": e.started_at.map(|at| at.format(TIME_FORMAT).to_string()),
+                    })
+                })
+                .collect();
+            json!({
+                "name": pet.name,
+                "color_index": pet.color_index,
+                "adopted_on": pet.adopted_on.to_string(),
+                "events": events,
+            })
+        }
+        None => Value::Null,
+    };
+
     Ok(serde_json::to_string_pretty(&json!({
         "format_version": FORMAT_VERSION,
-        "created_at": now.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        "created_at": now.format(TIME_FORMAT).to_string(),
         "habits": habits,
         "settings": settings,
         "journal": { "lock": lock, "entries": journal },
+        "pet": pet,
     }))?)
 }
 
@@ -387,13 +422,13 @@ pub fn parse(text: &str) -> anyhow::Result<Backup> {
     }
 
     let mut backup = Backup {
-        created_at: NaiveDateTime::parse_from_str(text_of(&root, "created_at")?, "%Y-%m-%dT%H:%M:%S")
-            .context("bad created_at")?,
+        created_at: time_of(&root, "created_at")?,
         habits: Vec::new(),
         entries: Vec::new(),
         reminders: Vec::new(),
         settings: Vec::new(),
         journal: None,
+        pet: None,
     };
 
     for item in list_of(&root, "habits")? {
@@ -433,6 +468,9 @@ pub fn parse(text: &str) -> anyhow::Result<Backup> {
 
     if version >= 2 {
         backup.journal = Some(parse_journal(&root["journal"])?);
+        if !root["pet"].is_null() {
+            backup.pet = Some(parse_pet(&root["pet"])?);
+        }
     }
     Ok(backup)
 }
@@ -465,6 +503,34 @@ fn parse_journal(journal: &Value) -> anyhow::Result<JournalCopy> {
         })
         .collect::<anyhow::Result<_>>()?;
     Ok(JournalCopy { lock, days })
+}
+
+fn parse_pet(pet: &Value) -> anyhow::Result<PetCopy> {
+    let events = list_of(pet, "events")?
+        .iter()
+        .map(|item| {
+            let kind =
+                EventKind::parse(text_of(item, "kind")?).ok_or_else(|| anyhow!("bad kind"))?;
+            Ok(Event {
+                date: date_of(item, "date")?,
+                kind,
+                reference: text_of(item, "ref")?.to_string(),
+                xp: number_of(item, "xp", 0, 1000)?,
+                started_at: match kind {
+                    EventKind::Trip => Some(time_of(item, "started_at")?),
+                    _ => None,
+                },
+            })
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(PetCopy {
+        identity: Identity {
+            name: pet::checked_name(text_of(pet, "name")?).map_err(|_| anyhow!("bad name"))?,
+            color_index: number_of(pet, "color_index", 0, u8::MAX.into())? as u8,
+            adopted_on: date_of(pet, "adopted_on")?,
+        },
+        events,
+    })
 }
 
 fn parse_reminder(habit_id: Uuid, item: &Value) -> anyhow::Result<Reminder> {
@@ -543,5 +609,12 @@ fn date_of(item: &Value, key: &str) -> anyhow::Result<NaiveDate> {
         .ok()
         // Dates are compared as text in SQL, which needs four-digit years.
         .filter(|date| (0..=9999).contains(&date.year()))
+        .ok_or_else(|| anyhow!("bad {key}"))
+}
+
+fn time_of(item: &Value, key: &str) -> anyhow::Result<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(text_of(item, key)?, TIME_FORMAT)
+        .ok()
+        .filter(|at| (0..=9999).contains(&at.year()))
         .ok_or_else(|| anyhow!("bad {key}"))
 }

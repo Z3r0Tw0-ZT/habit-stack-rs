@@ -1,13 +1,14 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DataStep, HabitGraph, HabitItem, HabitStats, LockStep, LockView, ReminderView } from "types.slint";
+import { DataStep, HabitGraph, HabitItem, HabitStats, LockStep, LockView, PetView, ReminderView } from "types.slint";
 import {
     Card, SectionLabel, StatBlock, Dot, HabitMark, HabitRow,
-    SwatchGrid, EmojiGrid, TextField, GhostButton, Segmented, SettingRow,
+    SwatchGrid, EmojiGrid, TextField, GhostButton, Segmented, SettingRow, Toggle,
     ReminderEditor,
 } from "components.slint";
 import { ContributionGraph, GraphKey } from "graph.slint";
 import { LockSettings } from "lock.slint";
+import { PetCard } from "pet.slint";
 
 // Landing page: totals, then one self-contained block per habit.
 export component GraphPage inherits VerticalLayout {
@@ -129,9 +130,14 @@ export component TodayPage inherits VerticalLayout {
     in property <int> due_count;
     in property <string> due_label;
 
+    in property <PetView> pet;
+    in property <color> pet_tone;
+
     callback toggle(id: string);
+    callback pet_opened();
 
     spacing: Theme.sp_4;
+    alignment: start;
 
     if root.due_count > 0 : Card {
         background: root.accent.with_alpha(0.12);
@@ -156,6 +162,14 @@ export component TodayPage inherits VerticalLayout {
                     overflow: elide;
                 }
             }
+        }
+    }
+
+    if root.pet.shown : PetCard {
+        pet: root.pet;
+        tone: root.pet_tone;
+        opened => {
+            root.pet_opened();
         }
     }
 
@@ -485,6 +499,7 @@ export component SettingsPage inherits VerticalLayout {
     in property <int> accent_index;
     in property <int> graph_weeks;
     in property <bool> week_start_sunday;
+    in property <bool> pet_shown;
     in property <LockView> journal_lock;
     in-out property <LockStep> lock_step;
     in-out property <string> lock_status;
@@ -500,6 +515,7 @@ export component SettingsPage inherits VerticalLayout {
     callback lock_change(current: string, passcode: string, repeated: string);
     callback lock_turn_off(current: string);
     callback fingerprint_toggled(on: bool);
+    callback pet_shown_toggled(shown: bool);
     callback backup_requested(password: string, repeated: string);
     callback restore_requested();
     callback restore_password_entered(password: string);
@@ -577,6 +593,32 @@ export component SettingsPage inherits VerticalLayout {
                     selected: root.week_start_sunday ? 1 : 0;
                     picked(index) => {
                         root.week_start_picked(index == 1);
+                    }
+                }
+            }
+        }
+    }
+
+    SectionLabel {
+        text: "PET";
+    }
+
+    Card {
+        HorizontalLayout {
+            padding: Theme.sp_4;
+            spacing: Theme.sp_3;
+            SettingRow {
+                horizontal-stretch: 1;
+                label: "Show pet";
+                hint: "It lives on the Today tab, and keeps growing while hidden.";
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    on: root.pet_shown;
+                    tint: root.accent;
+                    toggled(on) => {
+                        root.pet_shown_toggled(on);
                     }
                 }
             }

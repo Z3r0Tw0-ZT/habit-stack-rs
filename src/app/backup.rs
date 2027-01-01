@@ -66,7 +66,7 @@ fn restore_prompt(backup: &Backup) -> String {
         }
         None => {
             "Your current habits and settings will be erased. This older backup has no \
-             journal, so yours stays as it is."
+             journal or pet, so yours stay as they are."
         }
     };
     let last = held.pop().unwrap_or_default();

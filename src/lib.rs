@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod insights;
 pub mod journal;
 pub mod model;
+pub mod pet;
 pub mod photos;
 pub mod reminders;
 pub mod storage;

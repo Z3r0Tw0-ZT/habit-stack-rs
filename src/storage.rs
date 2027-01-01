@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 mod journal;
+mod pet;
+
+pub use pet::TIME_FORMAT;
 
 /// Set once from `android_main`, before any storage call.
 #[cfg(target_os = "android")]
@@ -506,8 +509,8 @@ impl Storage {
             for (key, value) in &backup.settings {
                 self.set_setting(key, value)?;
             }
-            // Backups from before the journal say nothing about it, which is
-            // no reason to throw the current one away.
+            // Backups from before the journal and the pet say nothing about
+            // them, which is no reason to throw the current ones away.
             if let Some(journal) = &backup.journal {
                 self.clear_journal()?;
                 if let Some(lock) = &journal.lock {
@@ -515,6 +518,13 @@ impl Storage {
                 }
                 for day in &journal.days {
                     self.put_journal_row(day.date, &day.payload)?;
+                }
+            }
+            if let Some(pet) = &backup.pet {
+                self.clear_pet()?;
+                self.set_pet(&pet.identity)?;
+                for event in &pet.events {
+                    self.add_pet_event(event)?;
                 }
             }
             Ok(())

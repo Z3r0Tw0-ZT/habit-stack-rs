@@ -40,6 +40,15 @@ impl Storage {
         Ok(())
     }
 
+    /// Works on a locked journal too, where only the days are readable.
+    pub fn has_journal_row(&self, date: NaiveDate) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM journal_entries WHERE date = ?1)",
+            params![date.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Which photos there are and the day each belongs to, in the order shown.
     pub fn photo_ids(&self) -> anyhow::Result<Vec<(Uuid, NaiveDate)>> {
         let mut stmt = self
