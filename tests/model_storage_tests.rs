@@ -191,7 +191,7 @@ fn a_v0_database_migrates_to_the_current_schema() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
 
     // Reopening must be a no-op rather than re-running the ALTERs.
     assert!(Storage::new(tmp.path()).is_ok(), "migration is idempotent");
@@ -206,7 +206,7 @@ fn a_fresh_database_lands_on_the_same_schema_as_a_migrated_one() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
 
     let columns: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('habit_reminders')")
@@ -218,4 +218,27 @@ fn a_fresh_database_lands_on_the_same_schema_as_a_migrated_one() {
     for expected in ["kind", "interval_days", "day_of_month", "start_date"] {
         assert!(columns.contains(&expected.to_string()), "missing {expected}");
     }
+}
+
+/// The version released before the journal and the pet.
+#[test]
+fn a_v1_database_keeps_its_data_and_gains_the_new_tables() {
+    let tmp = NamedTempFile::new().unwrap();
+    let habit = Habit::new("Kept", None).with_emoji(Some("\u{1F4A7}".to_string()));
+    {
+        let storage = Storage::new(tmp.path()).unwrap();
+        storage.create_habit(&habit).unwrap();
+    }
+    Connection::open(tmp.path())
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE journal_photos; DROP TABLE journal_entries; DROP TABLE journal_lock;
+             DROP TABLE journal_biometric; DROP TABLE pet; DROP TABLE pet_events;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+
+    let storage = Storage::new(tmp.path()).unwrap();
+    assert_eq!(storage.list_habits(false).unwrap()[0].emoji, habit.emoji);
+    assert!(storage.journal_rows().unwrap().is_empty());
 }

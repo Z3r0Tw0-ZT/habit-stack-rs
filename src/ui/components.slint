@@ -1,6 +1,79 @@
 import { Theme } from "theme.slint";
 import { HabitItem, ReminderView } from "types.slint";
 
+// Where the text cursor is, in window coordinates. The window scrolls it into
+// view, which is what keeps a field visible above the phone's keyboard.
+export global Cursor {
+    in-out property <length> top;
+    in-out property <length> bottom;
+    /// Goes up with every move, so repeating a position still counts.
+    in-out property <int> moves;
+
+    public function moved(top: length, bottom: length) {
+        root.top = top;
+        root.bottom = bottom;
+        root.moves += 1;
+    }
+}
+
+/// Covers the whole window and keeps taps and keys from what is behind it.
+export component Overlay inherits Rectangle {
+    /// Tapped next to the contents, or left with Android's back button.
+    callback dismissed();
+
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+
+    // Not `init`, for the same reason as in TextField.
+    Timer {
+        interval: 1ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            keys.focus();
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Back || event.text == Key.Escape) {
+                root.dismissed();
+            }
+            accept
+        }
+        key-released => {
+            accept
+        }
+
+        TouchArea {
+            clicked => {
+                root.dismissed();
+            }
+        }
+    }
+
+    @children
+}
+
+/// Shown while something runs that must not be interrupted or raced.
+export component BusyOverlay inherits Overlay {
+    in property <string> label;
+
+    background: Theme.bg.with_alpha(0.88);
+
+    Text {
+        width: root.width - Theme.sp_6 * 2;
+        text: root.label;
+        font-size: Theme.fs_body;
+        font-weight: 500;
+        color: Theme.text;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
 // ---------------------------------------------------------------- primitives
 
 export component Card inherits Rectangle {
@@ -127,7 +200,14 @@ export component CheckButton inherits Rectangle {
 export component TextField inherits Rectangle {
     in property <string> placeholder;
     in-out property <string> text <=> input.text;
+    /// Hides what is typed, and tells the Android keyboard not to learn it.
+    in property <bool> secret: false;
+    /// Ready to type as soon as the field appears.
+    in property <bool> autofocus: false;
     callback accepted();
+    callback edited();
+
+    property <bool> moving_cursor;
 
     height: 44px;
     // A TextInput narrower than 1px cannot take focus.
@@ -143,6 +223,17 @@ export component TextField inherits Rectangle {
         easing: ease-out;
     }
 
+    // Not `init`: that runs while the page is still being laid out, and moving
+    // the focus then makes Slint panic.
+    focus_timer := Timer {
+        interval: 1ms;
+        running: root.autofocus;
+        triggered => {
+            self.running = false;
+            input.focus();
+        }
+    }
+
     input := TextInput {
         x: Theme.sp_3;
         y: 0;
@@ -152,8 +243,27 @@ export component TextField inherits Rectangle {
         color: Theme.text;
         vertical-alignment: center;
         single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
+        // Slint 1.15 puts the cursor in the wrong place when a password is
+        // clicked, because it measures the text instead of the dots shown for
+        // it. What is typed next would end up in the middle, unseen.
+        cursor-position-changed => {
+            if (root.secret && !root.moving_cursor) {
+                root.moving_cursor = true;
+                self.set-selection-offsets(1000000, 1000000);
+                root.moving_cursor = false;
+            }
+        }
         accepted => {
             root.accepted();
+        }
+        edited => {
+            root.edited();
+        }
+        changed has-focus => {
+            if (self.has-focus) {
+                Cursor.moved(root.absolute-position.y, root.absolute-position.y + root.height);
+            }
         }
     }
 
@@ -166,6 +276,59 @@ export component TextField inherits Rectangle {
         font-size: Theme.fs_body;
         color: Theme.text_faint;
         vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+/// Several lines of text. Grows with them and never scrolls by itself, since
+/// the page around it already does.
+export component TextArea inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text <=> input.text;
+    in property <length> least_height: 180px;
+    callback edited();
+
+    property <length> line: Theme.fs_body * 1.6;
+
+    min-height: max(root.least_height, input.preferred-height + Theme.sp_3 * 2);
+    border-radius: Theme.r_md;
+    background: Theme.surface_alt;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.text_faint : Theme.border;
+    forward-focus: input;
+    animate border-color {
+        duration: Theme.quick;
+        easing: ease-out;
+    }
+
+    input := TextInput {
+        x: Theme.sp_3;
+        y: Theme.sp_3;
+        width: root.width - Theme.sp_3 * 2;
+        height: root.height - Theme.sp_3 * 2;
+        font-size: Theme.fs_body;
+        color: Theme.text;
+        single-line: false;
+        wrap: word-wrap;
+        edited => {
+            root.edited();
+        }
+        cursor-position-changed(position) => {
+            if (self.has-focus) {
+                Cursor.moved(
+                    self.absolute-position.y + position.y,
+                    self.absolute-position.y + position.y + root.line);
+            }
+        }
+    }
+
+    if input.text == "" && input.preedit-text == "" : Text {
+        x: Theme.sp_3;
+        y: Theme.sp_3;
+        width: root.width - Theme.sp_3 * 2;
+        text: root.placeholder;
+        font-size: Theme.fs_body;
+        color: Theme.text_faint;
         accessible-role: none;
     }
 }
@@ -409,8 +572,9 @@ export component Toggle inherits Rectangle {
     }
 }
 
-component StepArrow inherits Rectangle {
+export component StepArrow inherits Rectangle {
     in property <string> glyph;
+    in property <bool> enabled: true;
     callback clicked();
 
     width: 34px;
@@ -428,11 +592,13 @@ component StepArrow inherits Rectangle {
             font-size: Theme.fs_title;
             font-weight: 500;
             color: Theme.text_muted;
+            opacity: root.enabled ? 1.0 : 0.3;
             horizontal-alignment: center;
         }
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
         clicked => {
             root.clicked();
         }
@@ -763,6 +929,30 @@ component IconGraph inherits Rectangle {
     }
 }
 
+// Lines of writing on a page.
+component IconJournal inherits Rectangle {
+    in property <color> tint;
+    width: 18px;
+    height: 18px;
+    Rectangle {
+        x: 2px;
+        y: 1px;
+        width: 14px;
+        height: 16px;
+        border-radius: 3px;
+        border-width: 1.5px;
+        border-color: root.tint;
+    }
+    for line in [ { y: 5px, w: 7px }, { y: 8px, w: 7px }, { y: 11px, w: 4px } ] : Rectangle {
+        x: 5.5px;
+        y: line.y;
+        width: line.w;
+        height: 1.5px;
+        background: root.tint;
+        opacity: 0.65;
+    }
+}
+
 component IconHabits inherits Rectangle {
     in property <color> tint;
     width: 18px;
@@ -840,7 +1030,7 @@ export component TabBar inherits Rectangle {
     /// Gesture-bar height on Android; zero on desktop.
     in property <length> bottom_inset;
 
-    property <[string]> labels: [ "Graph", "Today", "Habits", "Settings" ];
+    property <[string]> labels: [ "Graph", "Today", "Journal", "Habits", "Settings" ];
 
     height: 62px + root.bottom_inset;
     background: Theme.bg;
@@ -883,10 +1073,13 @@ export component TabBar inherits Rectangle {
                     if i == 1 : IconToday {
                         tint: i == root.current ? root.tint : Theme.text_faint;
                     }
-                    if i == 2 : IconHabits {
+                    if i == 2 : IconJournal {
                         tint: i == root.current ? root.tint : Theme.text_faint;
                     }
-                    if i == 3 : IconSettings {
+                    if i == 3 : IconHabits {
+                        tint: i == root.current ? root.tint : Theme.text_faint;
+                    }
+                    if i == 4 : IconSettings {
                         tint: i == root.current ? root.tint : Theme.text_faint;
                     }
 

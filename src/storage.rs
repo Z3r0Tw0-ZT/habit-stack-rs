@@ -3,9 +3,14 @@ use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
 use chrono::NaiveDate;
 #[cfg(not(target_os = "android"))]
 use directories::ProjectDirs;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+mod journal;
+mod pet;
+
+pub use pet::TIME_FORMAT;
 
 /// Set once from `android_main`, before any storage call.
 #[cfg(target_os = "android")]
@@ -17,8 +22,20 @@ pub fn set_android_data_dir(dir: PathBuf) {
     let _ = ANDROID_DATA_DIR.set(dir);
 }
 
+/// The version `migrate` brings every database to.
+const SCHEMA_VERSION: i64 = 2;
+
+/// For a stored value that does not parse.
+fn bad_column(
+    index: usize,
+    error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, error.into())
+}
+
 pub struct Storage {
     conn: Connection,
+    path: PathBuf,
 }
 
 impl Storage {
@@ -52,15 +69,42 @@ impl Storage {
 
     pub fn new(path: &Path) -> anyhow::Result<Self> {
         let conn = Connection::open(path)?;
-        let storage = Self { conn };
+        let storage = Self {
+            conn,
+            path: path.to_path_buf(),
+        };
         storage.init_schema()?;
         Ok(storage)
+    }
+
+    /// Where the database is, so a worker thread can open its own connection.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Runs `work` as one transaction: if it fails, nothing it did is kept.
+    /// Inside another call it simply joins the outer transaction.
+    pub fn in_transaction<T>(
+        &self,
+        work: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        if !self.conn.is_autocommit() {
+            return work();
+        }
+        // Rolls back when dropped without a commit.
+        let tx = self.conn.unchecked_transaction()?;
+        let result = work()?;
+        tx.commit()?;
+        Ok(result)
     }
 
     fn init_schema(&self) -> anyhow::Result<()> {
         self.conn.execute_batch(
             r#"
             PRAGMA foreign_keys = ON;
+            -- Overwrites what is deleted or replaced, so the readable journal is
+            -- gone from the file once it has a passcode.
+            PRAGMA secure_delete = ON;
 
             CREATE TABLE IF NOT EXISTS habits (
                 id TEXT PRIMARY KEY,
@@ -107,9 +151,13 @@ impl Storage {
     /// a column to both places instead would make the `ALTER` fail as a
     /// duplicate on first run.
     fn migrate(&self) -> anyhow::Result<()> {
-        let version: i64 = self
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if self.schema_version()? >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        // Takes the write lock before looking again: the app and the Android
+        // reminder receiver may both be opening a database that needs this.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let version = self.schema_version()?;
 
         if version < 1 {
             self.conn.execute_batch(
@@ -122,12 +170,72 @@ impl Storage {
                 ALTER TABLE habit_reminders
                     ADD COLUMN day_of_month INTEGER NOT NULL DEFAULT 1;
                 ALTER TABLE habit_reminders ADD COLUMN start_date TEXT;
-                PRAGMA user_version = 1;
                 "#,
             )?;
         }
 
+        if version < 2 {
+            self.conn.execute_batch(
+                r#"
+                CREATE TABLE journal_entries (
+                    date TEXT PRIMARY KEY,
+                    payload BLOB NOT NULL
+                );
+
+                CREATE TABLE journal_photos (
+                    id TEXT PRIMARY KEY,
+                    date TEXT NOT NULL
+                        REFERENCES journal_entries(date) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    payload BLOB NOT NULL
+                );
+
+                CREATE INDEX idx_journal_photos_date
+                    ON journal_photos (date, position);
+
+                -- Present only while the journal has a passcode.
+                CREATE TABLE journal_lock (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    salt BLOB NOT NULL,
+                    work_factor INTEGER NOT NULL,
+                    sealed_key BLOB NOT NULL
+                );
+
+                -- Present only while fingerprint unlock is on. Means nothing
+                -- on any other device, so it never goes into a backup.
+                CREATE TABLE journal_biometric (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    sealed_key BLOB NOT NULL
+                );
+
+                CREATE TABLE pet (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    name TEXT NOT NULL,
+                    color_index INTEGER NOT NULL,
+                    adopted_on TEXT NOT NULL
+                );
+
+                CREATE TABLE pet_events (
+                    date TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    ref TEXT NOT NULL,
+                    xp INTEGER NOT NULL,
+                    started_at TEXT,
+                    PRIMARY KEY (date, kind, ref)
+                );
+                "#,
+            )?;
+        }
+
+        self.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    fn schema_version(&self) -> anyhow::Result<i64> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?)
     }
 
     pub fn create_habit(&self, habit: &Habit) -> anyhow::Result<()> {
@@ -385,24 +493,42 @@ impl Storage {
     /// Swaps everything stored for the contents of `backup`. Runs as one
     /// transaction: if any step fails, the current data is left as it was.
     pub fn replace_all(&self, backup: &Backup) -> anyhow::Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        // Entries and reminders go with their habits through the cascade.
-        self.conn
-            .execute_batch("DELETE FROM habits; DELETE FROM app_settings;")?;
-        for habit in &backup.habits {
-            self.create_habit(habit)?;
-        }
-        for entry in &backup.entries {
-            self.insert_entry(entry)?;
-        }
-        for reminder in &backup.reminders {
-            self.upsert_reminder(reminder)?;
-        }
-        for (key, value) in &backup.settings {
-            self.set_setting(key, value)?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.in_transaction(|| {
+            // Entries and reminders go with their habits through the cascade.
+            self.conn
+                .execute_batch("DELETE FROM habits; DELETE FROM app_settings;")?;
+            for habit in &backup.habits {
+                self.create_habit(habit)?;
+            }
+            for entry in &backup.entries {
+                self.insert_entry(entry)?;
+            }
+            for reminder in &backup.reminders {
+                self.upsert_reminder(reminder)?;
+            }
+            for (key, value) in &backup.settings {
+                self.set_setting(key, value)?;
+            }
+            // Backups from before the journal and the pet say nothing about
+            // them, which is no reason to throw the current ones away.
+            if let Some(journal) = &backup.journal {
+                self.clear_journal()?;
+                if let Some(lock) = &journal.lock {
+                    self.set_journal_lock(lock)?;
+                }
+                for day in &journal.days {
+                    self.put_journal_row(day.date, &day.payload)?;
+                }
+            }
+            if let Some(pet) = &backup.pet {
+                self.clear_pet()?;
+                self.set_pet(&pet.identity)?;
+                for event in &pet.events {
+                    self.add_pet_event(event)?;
+                }
+            }
+            Ok(())
+        })
     }
 
     pub fn list_settings(&self) -> anyhow::Result<Vec<(String, String)>> {

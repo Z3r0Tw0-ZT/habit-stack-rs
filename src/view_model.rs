@@ -1,6 +1,8 @@
+use crate::crypto::JournalKey;
+use crate::journal::Journal;
 use crate::model::{Habit, HabitEntry, HabitStatus, Reminder, ScheduleKind};
+use crate::pet::Pet;
 use crate::reminders::{self, DueReminder};
-use crate::backup::Backup;
 use crate::storage::Storage;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Weekday};
 use std::collections::{HashMap, HashSet};
@@ -60,6 +62,7 @@ pub const SETTING_THEME_MODE: &str = "theme_mode";
 pub const SETTING_ACCENT_INDEX: &str = "accent_index";
 pub const SETTING_GRAPH_WEEKS: &str = "graph_weeks";
 pub const SETTING_WEEK_START: &str = "week_start";
+pub const SETTING_PET_SHOWN: &str = "pet_shown";
 
 /// Selectable graph window lengths, in weeks.
 pub const GRAPH_WEEK_CHOICES: [i64; 3] = [12, 17, 26];
@@ -269,6 +272,10 @@ pub struct AppState {
     pub accent_index: Option<usize>,
     pub graph_weeks: i64,
     pub week_start: WeekStart,
+    pub journal: Journal,
+    pub pet: Pet,
+    /// Hiding the pet does not stop it from growing.
+    pub pet_shown: bool,
     pub today: NaiveDate,
     pub window: (NaiveDate, NaiveDate),
 }
@@ -276,8 +283,13 @@ pub struct AppState {
 impl AppState {
     pub fn new(storage: Storage) -> anyhow::Result<Self> {
         let today = Local::now().date_naive();
+        let journal = Journal::load(&storage, today)?;
+        let pet = Pet::load(&storage, today)?;
         let mut state = Self {
             storage,
+            journal,
+            pet,
+            pet_shown: true,
             habits: Vec::new(),
             entries: Vec::new(),
             graphs: Vec::new(),
@@ -292,11 +304,13 @@ impl AppState {
             today,
             window: Self::range_for_weeks_ending(today, GRAPH_WEEKS),
         };
-        state.initial_load()?;
+        state.reload()?;
         Ok(state)
     }
 
-    fn initial_load(&mut self) -> anyhow::Result<()> {
+    /// Loads everything from storage: at startup, and again after a restore has
+    /// replaced it all.
+    pub fn reload(&mut self) -> anyhow::Result<()> {
         self.habits = self.storage.list_habits(false)?;
         if self.habits.is_empty() {
             // Create a default habit so the graph is immediately useful.
@@ -305,14 +319,21 @@ impl AppState {
             self.habits.push(default);
         }
         self.load_settings()?;
+        self.journal = Journal::load(&self.storage, self.today)?;
+        self.pet = Pet::load(&self.storage, self.today)?;
         self.refresh()?;
         Ok(())
     }
 
-    /// Replaces all stored data with `backup` and reloads from it.
-    pub fn restore(&mut self, backup: &Backup) -> anyhow::Result<()> {
-        self.storage.replace_all(backup)?;
-        self.initial_load()
+    /// Reads the journal again after another thread has rewritten it. It is open
+    /// afterwards if it was before, or if `key` is given and fits.
+    pub fn reload_journal(&mut self, key: Option<JournalKey>) -> anyhow::Result<()> {
+        let key = key.or_else(|| self.journal.key().cloned());
+        self.journal = Journal::load(&self.storage, self.today)?;
+        if let Some(key) = key {
+            self.journal.unlock(&self.storage, key)?;
+        }
+        Ok(())
     }
 
     fn load_settings(&mut self) -> anyhow::Result<()> {
@@ -341,6 +362,7 @@ impl AppState {
             .get_setting(SETTING_WEEK_START)?
             .and_then(|v| WeekStart::parse(&v))
             .unwrap_or(WeekStart::Monday);
+        self.pet_shown = self.storage.get_setting(SETTING_PET_SHOWN)?.as_deref() != Some("0");
         Ok(())
     }
 
@@ -379,7 +401,24 @@ impl AppState {
         self.graphs = graphs;
         self.totals = totals;
         self.recompute_due(Local::now().naive_local());
-        Ok(())
+        self.sync_pet()
+    }
+
+    /// Credits the pet with what was done today. Needed after anything that
+    /// changes today's check-ins or journal entry.
+    pub fn sync_pet(&mut self) -> anyhow::Result<()> {
+        // Another thread has the database, and everything is loaded anew after.
+        if self.journal.is_frozen() {
+            return Ok(());
+        }
+        let habits: Vec<(Uuid, bool)> = self
+            .habits
+            .iter()
+            .map(|habit| (habit.id, self.done_today(habit.id)))
+            .collect();
+        let wrote = self.storage.has_journal_row(self.today)?;
+        let now = Local::now().naive_local();
+        self.pet.sync(&self.storage, now, self.today, &habits, wrote)
     }
 
     fn build_weeks(
@@ -681,6 +720,12 @@ impl AppState {
         self.refresh()
     }
 
+    pub fn set_pet_shown(&mut self, shown: bool) -> anyhow::Result<()> {
+        self.pet_shown = shown;
+        self.storage
+            .set_setting(SETTING_PET_SHOWN, if shown { "1" } else { "0" })
+    }
+
     // ------------------------------------------------------------ reminders
 
     pub fn reminder_for(&self, habit_id: Uuid) -> Option<&Reminder> {
@@ -835,6 +880,11 @@ impl AppState {
         let now = Local::now().date_naive();
         if now == self.today {
             return Ok(false);
+        }
+        // An untouched page moves on to the new day; one being written on, or
+        // turned back to an older day, stays where the user left it.
+        if self.journal.draft().date == self.today && self.journal.draft().is_blank() {
+            self.journal.open(&self.storage, now, now)?;
         }
         self.today = now;
         self.refresh()?;

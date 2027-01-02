@@ -1,0 +1,360 @@
+import { Theme } from "theme.slint";
+import { LockStep, LockView } from "types.slint";
+import { Card, GhostButton, SettingRow, TextField, Toggle } from "components.slint";
+
+component Note inherits Text {
+    font-size: Theme.fs_caption;
+    color: Theme.text_muted;
+    wrap: word-wrap;
+}
+
+/// What the Journal tab shows instead of the journal while it is locked.
+export component LockedJournal inherits Card {
+    in property <color> accent;
+    in property <LockView> lock;
+    in property <string> status;
+    /// Checking a passcode takes about a second.
+    in property <bool> busy;
+
+    callback unlock(passcode: string);
+    callback use_fingerprint();
+    callback erase();
+
+    // Forgot the passcode: 0 = no, 1 = asked what to do, 2 = wants to erase.
+    property <int> forgot;
+
+    VerticalLayout {
+        padding: Theme.sp_5;
+        spacing: Theme.sp_3;
+
+        Text {
+            text: root.forgot == 0 ? "Your journal is locked"
+                : root.forgot == 1 ? "Forgot your passcode?"
+                : "Erase your journal?";
+            font-size: Theme.fs_body;
+            font-weight: 600;
+            color: Theme.text;
+            horizontal-alignment: center;
+        }
+
+        if root.forgot == 0 : VerticalLayout {
+            spacing: Theme.sp_2;
+
+            property <bool> checking: root.busy;
+            changed checking => {
+                // Still here, so it was wrong.
+                if (!self.checking) {
+                    passcode.text = "";
+                    passcode.focus();
+                }
+            }
+
+            passcode := TextField {
+                // The fingerprint window would end up under the keyboard.
+                autofocus: !root.lock.fingerprint;
+                placeholder: "Passcode";
+                secret: true;
+                accepted => {
+                    if (!root.busy) {
+                        root.unlock(self.text);
+                    }
+                }
+            }
+            if root.status != "" : Note {
+                text: root.status;
+                horizontal-alignment: center;
+            }
+            GhostButton {
+                label: "Open";
+                tint: root.accent;
+                clicked => {
+                    if (!root.busy) {
+                        root.unlock(passcode.text);
+                    }
+                }
+            }
+            if root.lock.fingerprint : GhostButton {
+                label: "Use fingerprint";
+                tint: root.accent;
+                clicked => {
+                    root.use_fingerprint();
+                }
+            }
+            GhostButton {
+                label: "Forgot passcode?";
+                tint: Theme.text_muted;
+                clicked => {
+                    root.forgot = 1;
+                }
+            }
+        }
+
+        if root.forgot == 1 : VerticalLayout {
+            spacing: Theme.sp_3;
+            Note {
+                text: "Your entries are encrypted with the passcode, so nobody can read them without it, and it can't be reset. What you can do is erase the journal and start a new one. Your habits are not affected.";
+            }
+            HorizontalLayout {
+                spacing: Theme.sp_2;
+                GhostButton {
+                    label: "Back";
+                    tint: Theme.text_muted;
+                    clicked => {
+                        root.forgot = 0;
+                    }
+                }
+                GhostButton {
+                    label: "Erase journal";
+                    tint: #F87171;
+                    clicked => {
+                        root.forgot = 2;
+                    }
+                }
+            }
+        }
+
+        if root.forgot == 2 : VerticalLayout {
+            spacing: Theme.sp_3;
+            Note {
+                text: "Every entry and photo will be deleted from this device, along with the passcode. This can't be undone.";
+            }
+            HorizontalLayout {
+                spacing: Theme.sp_2;
+                // The other way round than before, so that two quick taps in
+                // the same place do not erase anything.
+                GhostButton {
+                    label: "Erase everything";
+                    tint: #F87171;
+                    clicked => {
+                        root.erase();
+                    }
+                }
+                GhostButton {
+                    label: "Keep it";
+                    tint: Theme.text_muted;
+                    clicked => {
+                        root.forgot = 0;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The journal's card in Settings.
+export component LockSettings inherits Card {
+    in property <color> accent;
+    in property <LockView> lock;
+    in-out property <LockStep> step;
+    in-out property <string> status;
+    /// While a passcode is being tried.
+    in property <bool> busy;
+
+    callback turn_on(passcode: string, repeated: string);
+    callback change(current: string, passcode: string, repeated: string);
+    callback turn_off(current: string);
+    callback fingerprint_toggled(on: bool);
+
+    function go(step: LockStep) {
+        root.status = "";
+        root.step = step;
+    }
+
+    VerticalLayout {
+        padding: Theme.sp_4;
+        spacing: Theme.sp_3;
+
+        SettingRow {
+            label: "Journal passcode";
+            hint: root.lock.hint;
+            if root.step == LockStep.idle && !root.lock.on : GhostButton {
+                label: "Turn on";
+                tint: root.accent;
+                clicked => {
+                    root.go(LockStep.turn-on);
+                }
+            }
+            if root.step == LockStep.idle && root.lock.on : HorizontalLayout {
+                spacing: Theme.sp_2;
+                GhostButton {
+                    label: "Turn off";
+                    tint: Theme.text_muted;
+                    clicked => {
+                        root.go(LockStep.turn-off);
+                    }
+                }
+                GhostButton {
+                    label: "Change";
+                    tint: root.accent;
+                    clicked => {
+                        root.go(LockStep.change);
+                    }
+                }
+            }
+        }
+
+        // As with backups, the fields and what was typed in them only exist
+        // during their own step.
+        if root.step == LockStep.turn-on : VerticalLayout {
+            spacing: Theme.sp_2;
+            new_passcode := TextField {
+                autofocus: true;
+                placeholder: "Passcode, 6 characters or more";
+                secret: true;
+                accepted => {
+                    new_repeat.focus();
+                }
+            }
+            new_repeat := TextField {
+                placeholder: "Same passcode again";
+                secret: true;
+                accepted => {
+                    root.turn_on(new_passcode.text, self.text);
+                }
+            }
+            Note {
+                text: "There is no way to read your journal without this passcode, so keep it somewhere safe. Letters and longer passcodes are harder to guess.";
+            }
+            HorizontalLayout {
+                spacing: Theme.sp_2;
+                GhostButton {
+                    label: "Cancel";
+                    tint: Theme.text_faint;
+                    clicked => {
+                        root.go(LockStep.idle);
+                    }
+                }
+                GhostButton {
+                    label: "Lock journal";
+                    tint: root.accent;
+                    clicked => {
+                        root.turn_on(new_passcode.text, new_repeat.text);
+                    }
+                }
+            }
+        }
+
+        if root.step == LockStep.change : VerticalLayout {
+            spacing: Theme.sp_2;
+            property <bool> checking: root.busy;
+            changed checking => {
+                if (!self.checking) {
+                    change_current.text = "";
+                    change_current.focus();
+                }
+            }
+            change_current := TextField {
+                autofocus: true;
+                placeholder: "Current passcode";
+                secret: true;
+                accepted => {
+                    change_new.focus();
+                }
+            }
+            change_new := TextField {
+                placeholder: "New passcode, 6 characters or more";
+                secret: true;
+                accepted => {
+                    change_repeat.focus();
+                }
+            }
+            change_repeat := TextField {
+                placeholder: "New passcode again";
+                secret: true;
+                accepted => {
+                    root.change(change_current.text, change_new.text, self.text);
+                }
+            }
+            Note {
+                text: "Backups made before this keep the passcode they were made with.";
+            }
+            HorizontalLayout {
+                spacing: Theme.sp_2;
+                GhostButton {
+                    label: "Cancel";
+                    tint: Theme.text_faint;
+                    clicked => {
+                        root.go(LockStep.idle);
+                    }
+                }
+                GhostButton {
+                    label: "Change";
+                    tint: root.accent;
+                    clicked => {
+                        root.change(change_current.text, change_new.text, change_repeat.text);
+                    }
+                }
+            }
+        }
+
+        if root.step == LockStep.turn-off : VerticalLayout {
+            spacing: Theme.sp_2;
+            property <bool> checking: root.busy;
+            changed checking => {
+                // Still here, so it was wrong.
+                if (!self.checking) {
+                    off_current.text = "";
+                    off_current.focus();
+                }
+            }
+            off_current := TextField {
+                autofocus: true;
+                placeholder: "Current passcode";
+                secret: true;
+                accepted => {
+                    root.turn_off(self.text);
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.sp_2;
+                GhostButton {
+                    label: "Cancel";
+                    tint: Theme.text_faint;
+                    clicked => {
+                        root.go(LockStep.idle);
+                    }
+                }
+                GhostButton {
+                    label: "Turn off";
+                    tint: root.accent;
+                    clicked => {
+                        root.turn_off(off_current.text);
+                    }
+                }
+            }
+        }
+
+        if root.lock.on && root.lock.can_use_fingerprint && root.step == LockStep.idle : HorizontalLayout {
+            spacing: Theme.sp_3;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: "Fingerprint unlock";
+                    font-size: Theme.fs_body;
+                    font-weight: 500;
+                    color: Theme.text;
+                }
+                Note {
+                    text: "The passcode keeps working too.";
+                    color: Theme.text_faint;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    on: root.lock.fingerprint;
+                    tint: root.accent;
+                    toggled(on) => {
+                        root.fingerprint_toggled(on);
+                    }
+                }
+            }
+        }
+
+        if root.status != "" : Note {
+            text: root.status;
+        }
+    }
+}

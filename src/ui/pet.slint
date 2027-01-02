@@ -1,0 +1,606 @@
+import { Theme } from "theme.slint";
+import { PetStory, PetView } from "types.slint";
+import { Card, GhostButton, SectionLabel, SettingRow, SwatchGrid, TextField } from "components.slint";
+
+/// One shape of the drawing. All of them share a canvas of 100 by 100.
+component Shape inherits Path {
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    viewbox-width: 100;
+    viewbox-height: 100;
+}
+
+/// The pet itself, drawn from a few shapes in its own colour.
+component PetFigure inherits Rectangle {
+    /// 0 = egg, 1 = hatchling, 2 = young, 3 = adult.
+    in property <int> stage;
+    in property <color> tone;
+    in property <bool> awake: true;
+    /// An egg about to hatch shows cracks.
+    in property <bool> cracked;
+    in property <length> size: 72px;
+
+    property <length> unit: root.size / 100;
+    property <color> light: root.tone.mix(white, 0.45);
+    property <color> dark: root.tone.mix(black, 0.72);
+    property <color> ink: #1B1B22;
+    property <bool> hopping;
+    property <bool> blinking;
+    // Where the face sits, which moves up as the pet gets taller.
+    property <length> eye_y: (root.stage == 1 ? 50 : (root.stage == 2 ? 46 : 40)) * root.unit;
+    property <length> eye_gap: (root.stage == 1 ? 10 : 11) * root.unit;
+    property <bool> eyes_open: root.awake && !root.blinking;
+
+    public function hop() {
+        root.hopping = true;
+    }
+
+    width: root.size;
+    height: root.size;
+
+    // Short movements with long pauses, rather than a running animation that
+    // would redraw the screen all the time.
+    Timer {
+        interval: root.hopping ? 170ms : 5200ms;
+        running: true;
+        triggered => {
+            root.hopping = !root.hopping && (root.awake || root.stage == 0);
+        }
+    }
+    Timer {
+        interval: root.blinking ? 130ms : 3700ms;
+        running: root.awake && root.stage > 0;
+        triggered => {
+            root.blinking = !root.blinking;
+        }
+    }
+
+    // The ground under it.
+    Rectangle {
+        x: 24 * root.unit;
+        y: 90 * root.unit;
+        width: 52 * root.unit;
+        height: 6 * root.unit;
+        border-radius: self.height / 2;
+        background: black.with_alpha(Theme.dark ? 0.35 : 0.1);
+    }
+
+    body := Rectangle {
+        x: 0;
+        y: root.hopping ? -6 * root.unit : 0px;
+        width: root.size;
+        height: root.size;
+        animate y {
+            duration: 170ms;
+            easing: ease-out;
+        }
+
+        // ----------------------------------------------------------- egg
+        if root.stage == 0 : Shape {
+            commands: "M 50 16 C 67 16 79 46 79 63 C 79 81 66 93 50 93 C 34 93 21 81 21 63 C 21 46 33 16 50 16 Z";
+            fill: root.light;
+        }
+        if root.stage == 0 : Shape {
+            commands: "M 40 38 a 6 7 0 1 0 0.1 0 Z M 62 52 a 7 8 0 1 0 0.1 0 Z M 36 64 a 5 6 0 1 0 0.1 0 Z M 56 76 a 4 4.5 0 1 0 0.1 0 Z M 57 27 a 3 3.5 0 1 0 0.1 0 Z";
+            fill: root.tone;
+        }
+        if root.stage == 0 && root.cracked : Shape {
+            commands: "M 22 58 L 31 52 L 38 60 L 47 50 L 54 59 L 62 51";
+            stroke: root.ink;
+            stroke-width: max(1px, 1.6 * root.unit);
+        }
+
+        // ------------------------------------------------ tail, ears, feet
+        if root.stage == 3 : Shape {
+            commands: "M 74 78 C 90 80 97 66 91 54 C 88 48 80 50 82 57 C 84 64 79 68 70 66 Z";
+            fill: root.dark;
+        }
+        if root.stage == 2 : Shape {
+            commands: "M 72 80 C 82 84 90 78 88 70 C 86 65 79 67 78 71 C 77 74 74 74 70 73 Z";
+            fill: root.dark;
+        }
+        if root.stage == 1 : Shape {
+            commands: "M 50 34 C 46 28 45 22 50 17 C 51 21 54 21 56 18 C 58 25 55 30 50 34 Z";
+            fill: root.dark;
+        }
+        if root.stage == 2 : Shape {
+            commands: "M 28 40 C 20 26 22 14 30 14 C 38 15 42 24 43 32 Z M 72 40 C 80 26 78 14 70 14 C 62 15 58 24 57 32 Z";
+            fill: root.dark;
+        }
+        if root.stage == 2 : Shape {
+            commands: "M 30 34 C 26 25 27 19 30 19 C 34 20 37 26 38 31 Z M 70 34 C 74 25 73 19 70 19 C 66 20 63 26 62 31 Z";
+            fill: root.light;
+        }
+        if root.stage == 3 : Shape {
+            commands: "M 28 34 C 16 18 17 2 26 2 C 36 3 42 16 43 25 Z M 72 34 C 84 18 83 2 74 2 C 64 3 58 16 57 25 Z";
+            fill: root.dark;
+        }
+        if root.stage == 3 : Shape {
+            commands: "M 30 28 C 22 17 23 8 27 8 C 33 9 37 18 38 24 Z M 70 28 C 78 17 77 8 73 8 C 67 9 63 18 62 24 Z";
+            fill: root.light;
+        }
+        if root.stage >= 2 : Shape {
+            commands: "M 38 88 a 9 5 0 1 0 0.1 0 Z M 62 88 a 9 5 0 1 0 0.1 0 Z";
+            fill: root.dark;
+        }
+
+        // ---------------------------------------------------------- body
+        if root.stage == 1 : Shape {
+            commands: "M 50 29 C 67 29 77 43 77 59 C 77 80 66 90 50 90 C 34 90 23 80 23 59 C 23 43 33 29 50 29 Z";
+            fill: root.tone;
+        }
+        if root.stage == 2 : Shape {
+            commands: "M 50 24 C 70 24 78 38 79 56 C 81 80 70 92 50 92 C 30 92 19 80 21 56 C 22 38 30 24 50 24 Z";
+            fill: root.tone;
+        }
+        if root.stage == 3 : Shape {
+            commands: "M 50 16 C 69 16 77 29 77 44 C 77 50 83 62 83 72 C 83 86 70 93 50 93 C 30 93 17 86 17 72 C 17 62 23 50 23 44 C 23 29 31 16 50 16 Z";
+            fill: root.tone;
+        }
+        if root.stage == 2 : Shape {
+            commands: "M 50 62 C 62 62 67 70 66 78 C 65 86 59 89 50 89 C 41 89 35 86 34 78 C 33 70 38 62 50 62 Z";
+            fill: root.light;
+        }
+        if root.stage == 3 : Shape {
+            commands: "M 50 58 C 63 58 69 67 69 76 C 69 86 61 90 50 90 C 39 90 31 86 31 76 C 31 67 37 58 50 58 Z";
+            fill: root.light;
+        }
+        // Arms resting on the belly.
+        if root.stage == 3 : Shape {
+            commands: "M 25 60 C 29 68 34 71 39 69 M 75 60 C 71 68 66 71 61 69";
+            stroke: root.dark;
+            stroke-width: max(1px, 3.2 * root.unit);
+        }
+        // Still sitting in the lower half of its shell.
+        if root.stage == 1 : Shape {
+            commands: "M 20 68 L 28 62 L 35 70 L 43 63 L 50 71 L 57 63 L 65 70 L 72 62 L 80 68 C 80 84 67 93 50 93 C 33 93 20 84 20 68 Z";
+            fill: root.light;
+        }
+
+        // ---------------------------------------------------------- face
+        if root.stage > 0 && root.eyes_open : Rectangle {
+            for side in [-1, 1] : Rectangle {
+                x: 50 * root.unit + side * root.eye_gap - self.width / 2;
+                y: root.eye_y - self.height / 2;
+                width: 8 * root.unit;
+                height: 9.5 * root.unit;
+                border-radius: self.width / 2;
+                background: root.ink;
+                Rectangle {
+                    x: 4.2 * root.unit;
+                    y: 1.4 * root.unit;
+                    width: 2.8 * root.unit;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: white;
+                }
+            }
+        }
+        if root.stage > 0 && !root.eyes_open : Rectangle {
+            for side in [-1, 1] : Shape {
+                x: 50 * root.unit + side * root.eye_gap - self.width / 2;
+                y: root.eye_y - self.height / 2;
+                width: 10 * root.unit;
+                height: 10 * root.unit;
+                commands: "M 10 45 Q 50 90 90 45";
+                stroke: root.ink;
+                stroke-width: max(1px, 2 * root.unit);
+            }
+        }
+        if root.stage > 0 : Rectangle {
+            for side in [-1, 1] : Rectangle {
+                x: 50 * root.unit + side * (root.eye_gap + 8 * root.unit) - self.width / 2;
+                y: root.eye_y + 6 * root.unit;
+                width: 7 * root.unit;
+                height: 4 * root.unit;
+                border-radius: self.height / 2;
+                background: #FF6B81.with_alpha(0.55);
+            }
+        }
+        if root.stage > 0 : Shape {
+            x: 50 * root.unit - self.width / 2;
+            y: root.eye_y + 2 * root.unit;
+            width: 10 * root.unit;
+            height: 10 * root.unit;
+            // A smile, or a small round mouth while asleep.
+            commands: root.awake ? "M 15 40 Q 50 85 85 40" : "M 50 45 a 12 12 0 1 0 0.1 0 Z";
+            stroke: root.ink;
+            stroke-width: max(1px, 2 * root.unit);
+        }
+    }
+
+    if root.stage > 0 && !root.awake : Text {
+        x: (root.stage == 3 ? 87 : 78) * root.unit;
+        y: 8 * root.unit;
+        text: "z";
+        font-size: 18 * root.unit;
+        font-weight: 700;
+        color: Theme.text_muted;
+    }
+    if root.stage > 0 && !root.awake : Text {
+        x: (root.stage == 3 ? 97 : 88) * root.unit;
+        y: -2 * root.unit;
+        text: "z";
+        font-size: 13 * root.unit;
+        font-weight: 700;
+        color: Theme.text_muted;
+    }
+}
+
+/// Where the pet is while it is out: some hills, and a flag on the far one.
+component Outdoors inherits Rectangle {
+    in property <color> tone;
+    in property <length> size: 72px;
+
+    width: root.size;
+    height: root.size;
+
+    Shape {
+        commands: "M 20 22 a 8 8 0 1 0 0.1 0 Z";
+        fill: #FBBF24.with_alpha(0.85);
+    }
+    Shape {
+        commands: "M 64 40 L 64 14";
+        stroke: Theme.text_muted;
+        stroke-width: max(1px, root.size * 0.02);
+    }
+    Shape {
+        commands: "M 64 14 L 82 20 L 64 26 Z";
+        fill: root.tone;
+    }
+    Shape {
+        commands: "M 22 90 C 34 62 48 39 64 39 C 80 39 88 62 97 84 C 98 88 96 90 92 90 Z";
+        fill: root.tone.mix(Theme.surface, 0.4);
+    }
+    Shape {
+        commands: "M 8 90 C 4 90 2 87 4 84 C 12 70 22 60 33 60 C 48 60 60 78 72 90 Z";
+        fill: root.tone.mix(Theme.surface, 0.75);
+    }
+}
+
+component Bar inherits Rectangle {
+    in property <float> part;
+    in property <color> tone;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.surface_alt;
+    clip: true;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.part, 0, 1);
+        border-radius: 3px;
+        background: root.tone;
+        animate width {
+            duration: 300ms;
+            easing: ease-out;
+        }
+    }
+}
+
+component LabelledBar inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <float> part;
+    in property <color> tone;
+    spacing: Theme.sp_2;
+    HorizontalLayout {
+        spacing: Theme.sp_2;
+        Text {
+            text: root.label;
+            font-size: Theme.fs_label;
+            font-weight: 500;
+            color: Theme.text;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.value;
+            font-size: Theme.fs_label;
+            color: Theme.text_muted;
+        }
+    }
+    Bar {
+        part: root.part;
+        tone: root.tone;
+    }
+}
+
+/// The pet on the Today tab. Opens its page.
+export component PetCard inherits Card {
+    in property <PetView> pet;
+    in property <color> tone;
+    callback opened();
+
+    background: touch.pressed ? Theme.surface_alt : Theme.surface;
+
+    HorizontalLayout {
+        padding: Theme.sp_4;
+        padding-right: Theme.sp_3;
+        spacing: Theme.sp_4;
+
+        VerticalLayout {
+            alignment: center;
+            if !root.pet.away : PetFigure {
+                stage: root.pet.stage;
+                tone: root.tone;
+                awake: root.pet.awake;
+                cracked: root.pet.growth > 0.6;
+            }
+            if root.pet.away : Outdoors {
+                tone: root.tone;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: Theme.sp_2;
+            Text {
+                text: root.pet.name;
+                font-size: Theme.fs_body;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+            Text {
+                text: root.pet.status;
+                font-size: Theme.fs_label;
+                color: Theme.text_muted;
+                wrap: word-wrap;
+            }
+            Bar {
+                part: root.pet.energy;
+                tone: root.tone;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: "›";
+                font-size: Theme.fs_title;
+                color: Theme.text_faint;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.opened();
+        }
+    }
+}
+
+export component PetPage inherits VerticalLayout {
+    in property <PetView> pet;
+    in property <[PetStory]> stories;
+    in property <bool> has_more_stories;
+    in property <[color]> palette;
+    in property <color> accent;
+    /// How the pet earns what it does.
+    in property <string> rules;
+    /// Why the last name could not be used, or empty.
+    in property <string> name_problem;
+
+    callback closed();
+    callback renamed(name: string);
+    callback recolored(index: int);
+    callback more_stories();
+
+    property <color> tone: root.palette[root.pet.color_index];
+
+    spacing: Theme.sp_4;
+
+    // Not `init`, for the same reason as in TextField.
+    Timer {
+        interval: 1ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            name.text = root.pet.name;
+            keys.focus();
+        }
+    }
+
+    keys := FocusScope {
+        // Android's back button, also while the name is being typed.
+        key-pressed(event) => {
+            if (event.text == Key.Back || event.text == Key.Escape) {
+                root.closed();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            spacing: Theme.sp_4;
+
+            HorizontalLayout {
+                alignment: start;
+                back := Rectangle {
+                    height: 32px;
+                    HorizontalLayout {
+                        padding-right: Theme.sp_3;
+                        Text {
+                            text: "‹  Today";
+                            font-size: Theme.fs_label;
+                            font-weight: 600;
+                            color: back_touch.pressed ? Theme.text_muted : Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                    back_touch := TouchArea {
+                        clicked => {
+                            root.closed();
+                        }
+                    }
+                }
+            }
+
+            Card {
+                VerticalLayout {
+                    padding: Theme.sp_4;
+                    padding-top: Theme.sp_6;
+                    spacing: Theme.sp_4;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        if !root.pet.away : figure := PetFigure {
+                            stage: root.pet.stage;
+                            tone: root.tone;
+                            awake: root.pet.awake;
+                            cracked: root.pet.growth > 0.6;
+                            size: 168px;
+                            TouchArea {
+                                clicked => {
+                                    figure.hop();
+                                }
+                            }
+                        }
+                        if root.pet.away : Outdoors {
+                            tone: root.tone;
+                            size: 168px;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: Theme.sp_1;
+                        Text {
+                            text: root.pet.name;
+                            font-size: Theme.fs_title;
+                            font-weight: 700;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.pet.status;
+                            font-size: Theme.fs_label;
+                            color: Theme.text_muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    LabelledBar {
+                        label: "Energy today";
+                        value: root.pet.energy_label;
+                        part: root.pet.energy;
+                        tone: root.tone;
+                    }
+                    LabelledBar {
+                        label: root.pet.stage_label;
+                        value: root.pet.growth_label;
+                        part: root.pet.growth;
+                        tone: root.tone;
+                    }
+                    Text {
+                        text: root.rules;
+                        font-size: Theme.fs_caption;
+                        color: Theme.text_muted;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            SectionLabel {
+                text: "ADVENTURES";
+            }
+
+            Card {
+                VerticalLayout {
+                    padding: Theme.sp_4;
+                    spacing: Theme.sp_4;
+
+                    if root.stories.length == 0 : Text {
+                        text: "Stories from its adventures are collected here.";
+                        font-size: Theme.fs_label;
+                        color: Theme.text_muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    for story in root.stories : VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: story.date;
+                            font-size: Theme.fs_caption;
+                            font-weight: 600;
+                            color: Theme.text_muted;
+                        }
+                        Text {
+                            text: story.text;
+                            font-size: Theme.fs_label;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.has_more_stories : GhostButton {
+                        label: "Show more";
+                        tint: root.accent;
+                        clicked => {
+                            root.more_stories();
+                        }
+                    }
+                }
+            }
+
+            SectionLabel {
+                text: "ABOUT";
+            }
+
+            Card {
+                VerticalLayout {
+                    padding: Theme.sp_4;
+                    spacing: Theme.sp_5;
+
+                    SettingRow {
+                        label: "Name";
+                        HorizontalLayout {
+                            spacing: Theme.sp_2;
+                            name := TextField {
+                                horizontal-stretch: 1;
+                                placeholder: "Name";
+                                accepted => {
+                                    root.renamed(self.text);
+                                }
+                            }
+                            if name.text != root.pet.name : GhostButton {
+                                width: 64px;
+                                label: "Save";
+                                tint: root.accent;
+                                clicked => {
+                                    root.renamed(name.text);
+                                }
+                            }
+                        }
+                        if root.name_problem != "" : Text {
+                            text: root.name_problem;
+                            font-size: Theme.fs_caption;
+                            color: Theme.text_muted;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    SettingRow {
+                        label: "Colour";
+                        SwatchGrid {
+                            tones: root.palette;
+                            selected_index: root.pet.color_index;
+                            picked(index) => {
+                                root.recolored(index);
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.pet.since_label + " · " + root.pet.trips_label;
+                        font-size: Theme.fs_caption;
+                        color: Theme.text_muted;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

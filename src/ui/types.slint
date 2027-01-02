@@ -74,3 +74,120 @@ export struct HabitStats {
     done: string,
     range_label: string,
 }
+
+// Where Settings → Data is in making or restoring a backup.
+export enum DataStep {
+    idle,
+    // Choosing the password for a new backup.
+    new-backup,
+    // Entering the password of a picked one.
+    password,
+    // Agreeing to replace the current data.
+    confirm,
+    busy,
+}
+
+// The page being written, apart from its text.
+export struct JournalEditor {
+    // "Today", "Yesterday", or the date.
+    date_label: string,
+    is_today: bool,
+    // 1 to 5, or 0 for none.
+    mood: int,
+    // Empty when no prompt was asked for.
+    prompt: string,
+    // "Saved", or why it was not.
+    status: string,
+}
+
+// One column of a mood chart.
+export struct MoodPoint {
+    // 1 to 5, or 0 for none.
+    mood: float,
+    // Under the column, where there is room for one.
+    label: string,
+    // Shown when the column is picked.
+    detail: string,
+}
+
+// A habit's average mood on days it was done and days it was not.
+export struct MoodComparison {
+    name: string,
+    emoji: string,
+    color: color,
+    done: float,
+    not_done: float,
+    summary: string,
+}
+
+export struct InsightsView {
+    // What is needed first, or empty when there is enough to show.
+    missing: string,
+    recent: [MoodPoint],
+    recent_summary: string,
+    weekdays: [MoodPoint],
+    habits: [MoodComparison],
+    habits_note: string,
+}
+
+export struct PetView {
+    // Whether the user wants to see it at all.
+    shown: bool,
+    name: string,
+    color_index: int,
+    // 0 = egg, 1 = hatchling, 2 = young, 3 = adult.
+    stage: int,
+    stage_label: string,
+    // Out on an adventure.
+    away: bool,
+    // Asleep until the first thing is done that day.
+    awake: bool,
+    status: string,
+    // Towards the next stage and today's goal, from 0 to 1.
+    growth: float,
+    growth_label: string,
+    energy: float,
+    energy_label: string,
+    trips_label: string,
+    since_label: string,
+}
+
+// What the pet has to tell after an adventure.
+export struct PetStory {
+    date: string,
+    text: string,
+}
+
+// The journal's passcode and fingerprint unlock.
+export struct LockView {
+    on: bool,
+    // Has a passcode that has not been entered yet.
+    locked: bool,
+    hint: string,
+    // False on phones without one set up, and everywhere but Android.
+    can_use_fingerprint: bool,
+    fingerprint: bool,
+}
+
+// Where Settings → Privacy is in changing the passcode.
+export enum LockStep {
+    idle,
+    turn-on,
+    change,
+    turn-off,
+}
+
+export struct JournalPhoto {
+    id: string,
+    // Empty while it is being opened.
+    picture: image,
+}
+
+export struct JournalItem {
+    // "2026-09-24", to open the entry with.
+    date: string,
+    label: string,
+    // The mood's emoji, or empty.
+    mood: string,
+    snippet: string,
+}

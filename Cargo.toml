@@ -8,13 +8,24 @@ name = "habit_stack_rs"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+# Encrypts backup files with a password. Its format is an open standard, so a
+# backup can also be opened without this app.
+age = { version = "0.13", default-features = false }
 anyhow = "1.0.102"
+base64 = "0.23"
+# These three encrypt the journal behind a passcode. `age` uses them as well.
+chacha20poly1305 = "0.11"
+scrypt = { version = "0.12", default-features = false }
+zeroize = "1"
 chrono = "0.4.44"
 directories = "6.0.0"
+# Shrinks journal photos. Slint already brings it in.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rusqlite = { version = "0.38.0", features = ["bundled"] }
 serde = "1.0.228"
 serde_json = "1.0.149"
 slint = "1.15.1"
+tar = { version = "0.4", default-features = false }
 uuid = { version = "1.22.0", features = ["v4"] }
 
 # Android needs the android-activity backend; the desktop build keeps winit.
@@ -31,3 +42,20 @@ slint-build = "1.15.1"
 
 [dev-dependencies]
 tempfile = "3.17.1"
+
+# Turning a password into a key is slow on purpose, and without optimisation it
+# takes many times longer still. Photos are no better.
+[profile.dev.package]
+scrypt = { opt-level = 3 }
+salsa20 = { opt-level = 3 }
+pbkdf2 = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+image = { opt-level = 3 }
+image-webp = { opt-level = 3 }
+png = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+zune-core = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }

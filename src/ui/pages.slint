@@ -1,12 +1,14 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { HabitGraph, HabitItem, HabitStats, ReminderView } from "types.slint";
+import { DataStep, HabitGraph, HabitItem, HabitStats, LockStep, LockView, PetView, ReminderView } from "types.slint";
 import {
     Card, SectionLabel, StatBlock, Dot, HabitMark, HabitRow,
-    SwatchGrid, EmojiGrid, TextField, GhostButton, Segmented, SettingRow,
+    SwatchGrid, EmojiGrid, TextField, GhostButton, Segmented, SettingRow, Toggle,
     ReminderEditor,
 } from "components.slint";
 import { ContributionGraph, GraphKey } from "graph.slint";
+import { LockSettings } from "lock.slint";
+import { PetCard } from "pet.slint";
 
 // Landing page: totals, then one self-contained block per habit.
 export component GraphPage inherits VerticalLayout {
@@ -128,9 +130,14 @@ export component TodayPage inherits VerticalLayout {
     in property <int> due_count;
     in property <string> due_label;
 
+    in property <PetView> pet;
+    in property <color> pet_tone;
+
     callback toggle(id: string);
+    callback pet_opened();
 
     spacing: Theme.sp_4;
+    alignment: start;
 
     if root.due_count > 0 : Card {
         background: root.accent.with_alpha(0.12);
@@ -155,6 +162,14 @@ export component TodayPage inherits VerticalLayout {
                     overflow: elide;
                 }
             }
+        }
+    }
+
+    if root.pet.shown : PetCard {
+        pet: root.pet;
+        tone: root.pet_tone;
+        opened => {
+            root.pet_opened();
         }
     }
 
@@ -484,15 +499,27 @@ export component SettingsPage inherits VerticalLayout {
     in property <int> accent_index;
     in property <int> graph_weeks;
     in property <bool> week_start_sunday;
-    in property <string> backup_status;
+    in property <bool> pet_shown;
+    in property <LockView> journal_lock;
+    in-out property <LockStep> lock_step;
+    in property <bool> lock_busy;
+    in-out property <string> lock_status;
+    in-out property <DataStep> data_step;
+    in-out property <string> backup_status;
     in property <string> restore_prompt;
 
     callback theme_mode_picked(index: int);
     callback accent_picked(index: int);
     callback graph_weeks_picked(weeks: int);
     callback week_start_picked(sunday: bool);
-    callback backup_requested();
+    callback lock_turn_on(passcode: string, repeated: string);
+    callback lock_change(current: string, passcode: string, repeated: string);
+    callback lock_turn_off(current: string);
+    callback fingerprint_toggled(on: bool);
+    callback pet_shown_toggled(shown: bool);
+    callback backup_requested(password: string, repeated: string);
     callback restore_requested();
+    callback restore_password_entered(password: string);
     callback restore_answered(confirmed: bool);
 
     spacing: Theme.sp_4;
@@ -574,6 +601,56 @@ export component SettingsPage inherits VerticalLayout {
     }
 
     SectionLabel {
+        text: "PET";
+    }
+
+    Card {
+        HorizontalLayout {
+            padding: Theme.sp_4;
+            spacing: Theme.sp_3;
+            SettingRow {
+                horizontal-stretch: 1;
+                label: "Show pet";
+                hint: "It lives on the Today tab, and keeps growing while hidden.";
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    on: root.pet_shown;
+                    tint: root.accent;
+                    toggled(on) => {
+                        root.pet_shown_toggled(on);
+                    }
+                }
+            }
+        }
+    }
+
+    SectionLabel {
+        text: "PRIVACY";
+    }
+
+    LockSettings {
+        accent: root.accent;
+        lock: root.journal_lock;
+        step <=> root.lock_step;
+        busy: root.lock_busy;
+        status <=> root.lock_status;
+        turn_on(passcode, repeated) => {
+            root.lock_turn_on(passcode, repeated);
+        }
+        change(current, passcode, repeated) => {
+            root.lock_change(current, passcode, repeated);
+        }
+        turn_off(current) => {
+            root.lock_turn_off(current);
+        }
+        fingerprint_toggled(on) => {
+            root.fingerprint_toggled(on);
+        }
+    }
+
+    SectionLabel {
         text: "DATA";
     }
 
@@ -584,8 +661,8 @@ export component SettingsPage inherits VerticalLayout {
 
             SettingRow {
                 label: "Backup";
-                hint: "Saves your habits, history, reminders and settings to a file.";
-                if root.restore_prompt == "" : HorizontalLayout {
+                hint: "Saves everything in the app to one file, encrypted with a password you choose.";
+                if root.data_step == DataStep.idle : HorizontalLayout {
                     spacing: Theme.sp_2;
                     GhostButton {
                         label: "Restore";
@@ -598,14 +675,94 @@ export component SettingsPage inherits VerticalLayout {
                         label: "Back up now";
                         tint: root.accent;
                         clicked => {
-                            root.backup_requested();
+                            root.backup_status = "";
+                            root.data_step = DataStep.new-backup;
+                        }
+                    }
+                }
+            }
+
+            // The fields live inside the `if`, so what was typed is gone as
+            // soon as the step is over.
+            if root.data_step == DataStep.new-backup : VerticalLayout {
+                spacing: Theme.sp_2;
+
+                new_password := TextField {
+                    autofocus: true;
+                    placeholder: "Password, 8 characters or more";
+                    secret: true;
+                    accepted => {
+                        repeat_password.focus();
+                    }
+                }
+                repeat_password := TextField {
+                    placeholder: "Same password again";
+                    secret: true;
+                    accepted => {
+                        root.backup_requested(new_password.text, repeat_password.text);
+                    }
+                }
+
+                Text {
+                    text: "There is no way to open the backup without this password, so keep it somewhere safe.";
+                    font-size: Theme.fs_caption;
+                    color: Theme.text_muted;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.sp_2;
+                    GhostButton {
+                        label: "Cancel";
+                        tint: Theme.text_faint;
+                        clicked => {
+                            root.backup_status = "";
+                            root.data_step = DataStep.idle;
+                        }
+                    }
+                    GhostButton {
+                        label: "Save backup";
+                        tint: root.accent;
+                        clicked => {
+                            root.backup_requested(new_password.text, repeat_password.text);
+                        }
+                    }
+                }
+            }
+
+            if root.data_step == DataStep.password : VerticalLayout {
+                spacing: Theme.sp_2;
+
+                open_password := TextField {
+                    autofocus: true;
+                    placeholder: "Password of this backup";
+                    secret: true;
+                    accepted => {
+                        root.restore_password_entered(open_password.text);
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.sp_2;
+                    GhostButton {
+                        label: "Cancel";
+                        tint: Theme.text_faint;
+                        clicked => {
+                            root.restore_answered(false);
+                        }
+                    }
+                    GhostButton {
+                        label: "Open backup";
+                        tint: root.accent;
+                        clicked => {
+                            root.restore_password_entered(open_password.text);
                         }
                     }
                 }
             }
 
             // Restoring erases the current data, so it takes a second tap.
-            if root.restore_prompt != "" : VerticalLayout {
+            if root.data_step == DataStep.confirm : VerticalLayout {
                 spacing: Theme.sp_2;
 
                 Text {

@@ -1,0 +1,323 @@
+import { Theme } from "theme.slint";
+import { InsightsView, MoodComparison, MoodPoint } from "types.slint";
+import { Card, HabitMark } from "components.slint";
+
+component Heading inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    spacing: 2px;
+    Text {
+        text: root.title;
+        font-size: Theme.fs_body;
+        font-weight: 600;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+    if root.note != "" : Text {
+        text: root.note;
+        font-size: Theme.fs_caption;
+        color: Theme.text_muted;
+        wrap: word-wrap;
+    }
+}
+
+/// Moods as dots, one column each, on the five moods as a scale. Tapping or
+/// pointing at a column says what is in it.
+component MoodPlot inherits VerticalLayout {
+    in property <[MoodPoint]> points;
+    in property <[string]> mood_emojis;
+    in property <color> tint;
+    in property <length> dot: 8px;
+    /// Shown until a column is picked.
+    in property <string> summary;
+
+    property <int> picked: -1;
+    property <length> scale_width: 26px;
+
+    spacing: Theme.sp_2;
+
+    Rectangle {
+        height: 148px;
+
+        for emoji[i] in root.mood_emojis : Text {
+            x: 0;
+            y: plot.y + plot.level_y(i + 1) - self.height / 2;
+            width: 18px;
+            height: 20px;
+            text: emoji;
+            font-size: 13px;
+            color: Theme.text_muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        plot := Rectangle {
+            property <length> column: self.width / max(1, root.points.length);
+            // Room for half a dot and half an emoji at either end.
+            property <length> margin: 10px;
+
+            pure function level_y(level: float) -> length {
+                return self.margin + (5 - level) / 4 * (self.height - self.margin * 2);
+            }
+
+            x: root.scale_width;
+            y: 0;
+            width: parent.width - root.scale_width;
+            height: parent.height - 20px;
+
+            for level in 5 : Rectangle {
+                y: plot.level_y(level + 1);
+                height: 1px;
+                background: Theme.border;
+            }
+
+            if root.picked >= 0 : Rectangle {
+                x: root.picked * plot.column;
+                width: plot.column;
+                height: 100%;
+                border-radius: Theme.r_sm;
+                background: Theme.text.with_alpha(0.07);
+            }
+
+            for point[i] in root.points : Rectangle {
+                visible: point.mood > 0;
+                // The ring in the card's colour keeps neighbours apart.
+                width: root.dot + 4px;
+                height: self.width;
+                x: (i + 0.5) * plot.column - self.width / 2;
+                y: plot.level_y(point.mood) - self.height / 2;
+                border-radius: self.width / 2;
+                border-width: 2px;
+                border-color: Theme.surface;
+                background: root.tint;
+            }
+
+            touch := TouchArea {
+                property <int> column: self.has-hover
+                    ? clamp(floor(self.mouse-x / plot.column), 0, root.points.length - 1)
+                    : -1;
+                changed column => {
+                    if (self.column >= 0) {
+                        root.picked = self.column;
+                    }
+                }
+            }
+        }
+
+        for point[i] in root.points : Text {
+            visible: point.label != "";
+            // A month has more columns than room for labels, and only names a few.
+            width: root.points.length > 7 ? 48px : plot.column;
+            // Centred under its column, but never past the edge.
+            x: min(plot.x + (i + 0.5) * plot.column - self.width / 2, parent.width - self.width);
+            y: parent.height - self.height;
+            text: point.label;
+            font-size: 10px;
+            color: Theme.text_muted;
+            horizontal-alignment: i > 0 && i == root.points.length - 1 && root.points.length > 7 ? right : center;
+        }
+    }
+
+    Text {
+        text: root.picked >= 0 && root.picked < root.points.length
+            ? root.points[root.picked].detail
+            : root.summary;
+        font-size: Theme.fs_label;
+        color: Theme.text;
+        horizontal-alignment: center;
+    }
+}
+
+component Ring inherits Rectangle {
+    width: 12px;
+    height: 12px;
+    border-radius: 6px;
+    border-width: 2px;
+    border-color: Theme.text_muted;
+    background: Theme.surface;
+}
+
+component Disc inherits Rectangle {
+    in property <color> tint;
+    width: 12px;
+    height: 12px;
+    border-radius: 6px;
+    border-width: 2px;
+    border-color: Theme.surface;
+    background: root.tint;
+}
+
+component KeyItem inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+    Text {
+        text: root.label;
+        font-size: Theme.fs_caption;
+        color: Theme.text_muted;
+        vertical-alignment: center;
+    }
+}
+
+component ComparisonRow inherits VerticalLayout {
+    in property <MoodComparison> item;
+    in property <[string]> mood_emojis;
+
+    spacing: Theme.sp_1;
+
+    HorizontalLayout {
+        spacing: Theme.sp_2;
+        HabitMark {
+            emoji: root.item.emoji;
+            tint: root.item.color;
+        }
+        Text {
+            text: root.item.name;
+            font-size: Theme.fs_label;
+            font-weight: 500;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.sp_2;
+        Text {
+            text: root.mood_emojis[0];
+            font-size: 13px;
+            color: Theme.text_muted;
+            vertical-alignment: center;
+        }
+        track := Rectangle {
+            pure function at(mood: float) -> length {
+                return 6px + (mood - 1) / 4 * (self.width - 12px);
+            }
+
+            height: 20px;
+            horizontal-stretch: 1;
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+            for level in 5 : Rectangle {
+                x: track.at(level + 1);
+                width: 1px;
+                height: 7px;
+                background: Theme.border;
+            }
+            Rectangle {
+                x: min(track.at(root.item.done), track.at(root.item.not_done));
+                width: abs(track.at(root.item.done) / 1px - track.at(root.item.not_done) / 1px) * 1px;
+                height: 2px;
+                background: root.item.color.with_alpha(0.5);
+            }
+            Ring {
+                x: track.at(root.item.not_done) - self.width / 2;
+            }
+            Disc {
+                x: track.at(root.item.done) - self.width / 2;
+                tint: root.item.color;
+            }
+        }
+        Text {
+            text: root.mood_emojis[4];
+            font-size: 13px;
+            color: Theme.text_muted;
+            vertical-alignment: center;
+        }
+    }
+
+    Text {
+        text: root.item.summary;
+        font-size: Theme.fs_caption;
+        color: Theme.text_muted;
+        wrap: word-wrap;
+    }
+}
+
+export component InsightsSection inherits VerticalLayout {
+    in property <InsightsView> view;
+    in property <[string]> mood_emojis;
+    in property <color> accent;
+
+    spacing: Theme.sp_4;
+    alignment: start;
+
+    if root.view.missing != "" : Text {
+        text: root.view.missing;
+        font-size: Theme.fs_label;
+        color: Theme.text_muted;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+
+    if root.view.missing == "" : Card {
+        VerticalLayout {
+            padding: Theme.sp_4;
+            spacing: Theme.sp_3;
+            Heading {
+                title: "The last 30 days";
+            }
+            MoodPlot {
+                points: root.view.recent;
+                mood_emojis: root.mood_emojis;
+                tint: root.accent;
+                summary: root.view.recent_summary;
+            }
+        }
+    }
+
+    if root.view.missing == "" : Card {
+        VerticalLayout {
+            padding: Theme.sp_4;
+            spacing: Theme.sp_3;
+            Heading {
+                title: "Days of the week";
+                note: "Averages of the last 90 days";
+            }
+            MoodPlot {
+                points: root.view.weekdays;
+                mood_emojis: root.mood_emojis;
+                tint: root.accent;
+                dot: 12px;
+                summary: "Tap a day for its average";
+            }
+        }
+    }
+
+    if root.view.missing == "" : Card {
+        VerticalLayout {
+            padding: Theme.sp_4;
+            spacing: Theme.sp_4;
+            Heading {
+                title: "Habits and mood";
+                note: root.view.habits.length == 0 ? root.view.habits_note
+                    : "Averages of the last 90 days, from 1 to 5. They can't tell whether a habit lifts your mood or a good mood helps the habit.";
+            }
+            if root.view.habits.length > 0 : HorizontalLayout {
+                spacing: Theme.sp_4;
+                alignment: start;
+                KeyItem {
+                    label: "Days with it";
+                    Disc {
+                        tint: Theme.text;
+                    }
+                }
+                KeyItem {
+                    label: "Days without";
+                    Ring { }
+                }
+            }
+            for item in root.view.habits : ComparisonRow {
+                item: item;
+                mood_emojis: root.mood_emojis;
+            }
+        }
+    }
+}

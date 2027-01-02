@@ -37,11 +37,27 @@ public final class Reminders {
     /** Epoch millis of the next reminder, or 0 when nothing is scheduled. */
     private static native long nativeNextAlarmMillis(String filesDir);
 
-    /** The whole backup file as text, or null when the data cannot be read. */
-    static native String nativeBackupJson(String filesDir);
+    /** Hands the UI its own copy of a picked backup file. */
+    static native void nativeRestoreFilePicked(String path);
 
-    /** Hands the text of a picked backup file to the UI. */
-    static native void nativeRestoreFileLoaded(String text);
+    /** The app is leaving the screen; saves what is still being written. */
+    static native void nativePaused();
+
+    static native void nativeResumed();
+
+    /** The journal's key, sealed by the phone; see {@link Fingerprint}. */
+    static native void nativeFingerprintSealed(byte[] sealedKey);
+
+    static native void nativeFingerprintOpened(byte[] journalKey);
+
+    /** What the phone sealed can no longer be opened. */
+    static native void nativeFingerprintGone();
+
+    /** The reason is empty when the user cancelled. */
+    static native void nativeFingerprintFailed(String reason);
+
+    /** Hands Rust a picture picked for the journal. */
+    static native void nativePhotoPicked(byte[] photo);
 
     /** Hands window insets, in logical pixels, to the Slint layout. */
     static native void nativeSetInsets(float top, float bottom);
@@ -63,6 +79,17 @@ public final class Reminders {
         channel.setDescription("Nudges for habits you have not logged yet");
         context.getSystemService(NotificationManager.class)
                 .createNotificationChannel(channel);
+    }
+
+    /** Channels, and the constructor that names one, only exist on Android 8+. */
+    private static Notification.Builder builder(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return new Notification.Builder(context, CHANNEL_ID);
+        }
+        // Matches the channel's high importance, so it still pops up.
+        return new Notification.Builder(context)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setDefaults(Notification.DEFAULT_ALL);
     }
 
     /** Posts everything currently due, then marks each so it cannot repeat. */
@@ -90,7 +117,7 @@ public final class Reminders {
                         context, id.hashCode(), open,
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
-                Notification notification = new Notification.Builder(context, CHANNEL_ID)
+                Notification notification = builder(context)
                         .setContentTitle(title)
                         .setContentText("Tap to check in")
                         .setSmallIcon(android.R.drawable.ic_menu_my_calendar)
